@@ -5,7 +5,7 @@ import os.log
 
 @available(macOS 11.0, *)
 @objc(FileProviderExtension)
-class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderCustomAction {
+class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderCustomAction, NSFileProviderThumbnailing {
 
     private struct BridgeSetupContext: Sendable {
         let domainDisplayName: String
@@ -181,6 +181,21 @@ class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFile
         request: NSFileProviderRequest
     ) throws -> NSFileProviderEnumerator {
         reads.enumerator(for: containerItemIdentifier)
+    }
+    // MARK: - Thumbnails
+
+    func fetchThumbnails(
+        for itemIdentifiers: [NSFileProviderItemIdentifier],
+        requestedSize size: CGSize,
+        perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, Error?) -> Void,
+        completionHandler: @escaping (Error?) -> Void
+    ) -> Progress {
+        reads.fetchThumbnails(
+            for: itemIdentifiers,
+            requestedSize: size,
+            perThumbnailCompletionHandler: perThumbnailCompletionHandler,
+            completionHandler: completionHandler
+        )
     }
 
     // MARK: - Creation

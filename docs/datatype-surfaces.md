@@ -1,6 +1,6 @@
 # Datatype Surfaces for Filer
 
-**Status:** core contract, generic `SurfaceFileSystem`, and four domain surfaces (`Contact`, `Chat`, `Fotos`, `Health`) implemented and tested in `../one/packages/*`. Host binary encoders, disk-backed render persistence, and runtime mounts for `/Bilder`, `/Chats`, and `/Gesundheit` are deferred to Phase 2.
+**Status:** core contract, generic `SurfaceFileSystem` (including nested `nodes` traversal, cached-size `stat()`, and `fetchThumbnail`), four domain surfaces (`Contact`, `Chat`, `Fotos`, `Health`), host plumbing (`refinio.api` deterministic XLSX/CSV encoders, `resvg` SVG→PNG rasterizer, disk-backed `SurfaceRenderStore`, `filer:fetchThumbnail` RPC), all three runtime mounts (`/contacts`, `/Chats`, `/Gesundheit`, `/Bilder`), and the shared Swift thumbnail shim (`FilerBackend.fetchThumbnail` + `FileProviderExtension.fetchThumbnails`) are implemented and tested in `../one/packages/*`. Remaining handoff is app-side only: a concrete backend calling the RPC and the `NSFileProviderExtension` subclass override forwarding to the shim.
 
 ## Decision
 
@@ -29,7 +29,7 @@ This extends [DOMAIN_COLLECTIONS_AND_SHARING.md](../DOMAIN_COLLECTIONS_AND_SHARI
 | Responsibility | Owner | Notes |
 | --- | --- | --- |
 | Domain formats (`.vcf`, `.md`, `.fhir.json`, HTML bodies, SVG graphics, `SurfaceWorkbook` tables) | **Domain package** (`contact.core`, `chat.core`, `media.core`, `health.core`) | Pure TypeScript. No filesystem, disk, or native encoder imports. Reusable outside Filer (UI, CLI, agents). |
-| Surface contract, registry, generic projector, collision-safe naming, `one/` layout, policy resolution | **`@refinio/filer.core`** (`surface.ts`, `surface-filesystem.ts`) | Zero domain schemas. Replaces hardcoded per-domain folder boilerplate. |
+| Surface contract, registry, generic projector, collision-safe naming, `one/` layout, policy resolution | **`@refinio/filer.core`** (`surface.ts`, `surface-filesystem.ts`) | Zero domain schemas — and zero imports of domain packages, not even type-only: domain surface-types back-import the filer contract in their declarations, so any filer→domain edge closes a composite-build cycle. Mount wrappers stay generic; hosts bind concrete entity types and mappers. Replaces hardcoded per-domain folder boilerplate. |
 | Visual theme tokens & offline CSP-locked HTML shell | **Host theme** (`FilerDocumentTheme` / `SurfaceTheme`) | Passed into HTML/SVG facets so all datatypes share one visual language. |
 | Binary encoders (`resvg` SVG→PNG, `.xlsx`, `.csv`) | **Host runtime** (`filer.runtime` via `SurfaceEncoders`) | Platform-neutral `filer.core` ships a fail-fast `-95` (`ENOTSUP`) stub when encoders are omitted. |
 | Materialization policy (`lazy` vs `persisted`) and disk-backed render cache | **Host runtime** (`filer.runtime` via `SurfaceMountPolicy` + `SurfaceRenderStore`) | Stored outside canonical ONE storage (never CHUM-synced); safe to delete and rebuild; swept against active snapshots. |
@@ -117,25 +117,54 @@ Implemented in `../one/packages/filer.core/src/surface.ts` and `../one/packages/
     - `series/` (`childGroups`, `kind: 'nodes'`) — sorted `HealthObservationSeries` child nodes.
     - `one/identity.json`, `one/object.json`, conditional `one/certificates.json`.
 
+## Host plumbing (`../one/packages/refinio.api`)
+
+- **Encoders (`packages/refinio.api/src/filer/surface-encoders.ts`):**
+  - `createSurfaceEncoders()` provides:
+    - `encodeWorkbookToXlsx` — deterministic pure-TypeScript OpenXML writer built on `fflate` (`0.8.2`), using inline strings, 31-char OOXML-sanitized sheet names, and per-file ZIP `mtime` derived from `workbook.timestampMs` with `PINNED_RENDER_MTIME` (`2024-01-01T00:00:00.000Z`) fallback (never wall-clock).
+    - `encodeWorkbookToCsv` — RFC 4180 CSV encoder.
+    - `rasterizeSvgToPng` — `@resvg/resvg-js` (`2.6.2`) with one vendored Inter variable TTF (SIL OFL 1.1, `src/filer/fonts/`, copied to `dist` by `scripts/copy-surface-font.mjs`) passed via `fontFiles` and `loadSystemFonts: false`; width/height options map to `fitTo`, no options keeps the SVG view size. The `-95` (`ENOTSUP`) path remains only as a fail-fast fallback when the native binding cannot load, so `FilerRuntime` still boots on exotic platforms.
+- **Disk-backed render store (`packages/refinio.api/src/filer/surface-render-store.ts`):**
+  - `createDiskSurfaceRenderStore(dir)` stores content-addressed 64-char lowercase hex files via atomic `tmp` → `rename` (with monotonic per-process staging names and failure cleanup for concurrent `put()` safety), validates keys/ranges fail-fast with `-22`, supports bounded range reads, and sweeps unreferenced keys while ignoring in-flight `.tmp-*` crash/staging files.
+- **Runtime wiring:**
+  - `FilerRuntime` injects `createSurfaceEncoders()` and a disk store at `<instance>/filer-renders` into `/contacts`.
+  - `createFilerWithPairing` injects `createSurfaceEncoders()` with the default in-memory render store.
+
+### SVG→PNG rasterization strategy (per-host, not WASM)
+
+Domain packages emit pure SVG strings with zero rasterizer dependencies, and `SurfaceEncoders.rasterizeSvgToPng` is injected by each host runtime rather than forcing a single WASM dependency:
+
+| Host | SVG / PNG strategy | Rationale |
+| --- | --- | --- |
+| **Headless & Desktop Node** (`refinio.api`, `filer.runtime`, `vger.headless`, `one.provider`, `one.fuse3`, `one.projfs`) | `@resvg/resvg-js` (prebuilt Rust N-API) + one bundled sans-serif font buffer | Faster and lower-memory than WASM, no `node-gyp` build step, no `.wasm` bundling/init overhead in desktop installers, and byte-identical output across macOS/Linux/Windows. `refinio.api/src/filer/` is already Node-only (`node:fs/promises`). |
+| **Expo / Mobile** (`filer.expo`) | Render SVG directly in UI (`react-native-svg` / Skia); inject native Skia (`@shopify/react-native-skia`) or platform CoreGraphics/ImageIO only where PNG bytes are required | Hermes does not ship WebAssembly out of the box, so `@resvg/resvg-wasm` does not solve mobile. |
+| **Browser** | Render SVG directly in DOM; use `<canvas>` for explicit PNG export | Native browser capability without shipping a multi-megabyte WASM binary. |
+
+WASM (`@resvg/resvg-wasm`) is reserved only for constrained edge/worker environments (e.g. Cloudflare Workers) where neither DOM `<canvas>` nor Node N-API is available.
+
 ## Verification summary
 
 All packages build, typecheck, and pass their suites after implementation:
 
 | Package | Build & Typecheck | Tests |
 | --- | --- | --- |
-| `filer.core` | Pass | 72 passing across 13 files (`surface.test.ts`, `surface-filesystem.test.ts`, updated `ObjectFolderFileSystem.test.ts` / `FilesObjectPlan.test.ts`) |
-| `contact.core` | Pass | 40 passing across 6 files (including `contact-surface.test.ts`) |
-| `chat.core` | Pass | 427 passing (6 new in `ChatSurface.test.ts`) |
+| `filer.core` | Pass | 82 passing across 13 files (5 new `fetchThumbnail` projector tests in `surface-filesystem.test.ts`) |
+| `contact.core` | Pass | 41 passing across 6 files (`ContactSurface` thumbnail reuses `card-png`) |
+| `chat.core` | Pass | 427 passing across 50 files (`ChatTrieFileSystem` + 4 mount tests retired with the glue `/chats` mount; +2 from an untracked parallel-work integration file) |
+| `filer.runtime` | Pass (`tsc --build`, vitest) | 21 passing across 4 files (glue `/chats` → surface `/Chats`) |
 | `media.core` | Pass | 46 passing (7 new in `fotos-surfaces.test.ts`) |
 | `health.core` | Pass | 74 passing (9 new in `health-surfaces.test.ts`) |
+| `refinio.api` (`src/filer`) | Pass | 230 passing across 37 files (hydrated contact entities + vCard/thumbnail render chain) |
+| `refinio.cli` | Pass (`tsc`, jest) | 60 passing across 5 command suites (6 new `filer export` tests: file, tree, RPC-error, cleanup-on-401, traversal-reject, token-required) |
+| `filer.runtime` | Pass | 21 passing across 4 files (glue `/chats` → surface `/Chats`; root lists `Chats` + `Bilder`) |
+| `filer.swift` | Pass (`swift build` / `swift test`) | 48 passing (2 new `fetchThumbnails` shim tests in `FileProviderExtensionTests`) |
+| `one.provider` | Pass (`swift build` / `swift test`) | 94 passing, 7 pre-existing env-gated skips (4 new `ThumbnailBridgeTests`: valid PNG, null absent, `-32601` unsupported, malformed rejected) |
 
 Two implementation constraints surfaced and were resolved during rollout:
 - Zero-copy `blob` facets still require a non-empty `rendererVersion` field for uniform facet identity even though no render key is computed for them.
-- Composite `tsc --build` required dev-only workspace links to `@refinio/filer.core` in the domain packages (lockfile diff contains workspace links only).
+- Composite `tsc --build` required dev-only workspace links to `@refinio/filer.core` in the domain packages (lockfile diff contains workspace links plus pinned `fflate@0.8.2` only).
 
-## Remaining work (Phase 2)
+## Remaining work
 
-1. **Host `SurfaceEncoders` in `filer.runtime`:** Wire `resvg` for `rasterizeSvgToPng` and deterministic pure-TS OpenXML/CSV encoders for `encodeWorkbookToXlsx` / `encodeWorkbookToCsv`, replacing the `-95` stub.
-2. **Disk-backed `SurfaceRenderStore` in `filer.runtime`:** Persist rendered facet versions under the instance cache directory (atomic `tmp` → `rename`, outside canonical ONE storage) and hook `sweepRenders()` into snapshot commits.
-3. **Nested `nodes` traversal & cheap `stat()` in `SurfaceFileSystem`:** Extend `SurfaceFileSystem` (`readDir`, `readFile`, `stat`) to traverse nested `kind: 'nodes'` child groups (`entries/<photo>/...`, `series/<category>/...`) and return cached `SurfaceRenderStore.stat()` metadata on `stat()` without re-decoding binary bytes.
-4. **Runtime mounts & native thumbnails:** Mount `/Bilder`, `/Chats`, and `/Gesundheit` onto `SurfaceFileSystem` with per-mount `SurfaceMountPolicy`, and connect `SurfaceThumbnail` to `NSFileProviderThumbnailing` (`fetchThumbnails`) in `one.provider`.
+1. **Runtime mounts done; thumbnail chain done through RPC:** `/Chats`, `/Gesundheit`, and `/Bilder` are all mounted on `SurfaceFileSystem` (see above). `SurfaceFileSystem.fetchThumbnail(path)` resolves folder thumbnails without touching directory entries — `blob` specs read straight from BLOB storage, `svg` specs rasterize via host encoders, `facet` specs reuse the entity's own rendered facet (contacts reuse `card-png`; Fotos entries carry blob refs; nested series/photo nodes supported) — returning `{content, mime}` or `undefined` when a folder carries none. All four mount wrappers delegate it, `TemporaryFileSystem` routes it to the owning mount, and `FileProviderOperations` exposes it as `filer:fetchThumbnail` (base64 `{content, mime}`, `null` when absent, `-32601` when the filesystem has no thumbnail support). On Swift, `FilerBackend.fetchThumbnail(for:)` (default `nil`, non-breaking) plus `FileProviderExtension.fetchThumbnails(...)` mirror `NSFileProviderThumbnailing`, and `one.provider` implements the app side: `ONEBridge.fetchThumbnail` calls the RPC (nil on JSON null or `-32601`) and the replicated extension forwards `fetchThumbnails` verbatim to the shared shim. Remaining step is a live Finder check on an installed extension. Also fixed en route: `summarizeHealthPayload` now surfaces certified recipe `$type$` payloads (`SpasticityAssessment`, `BodyTemperature`, ...) by type name instead of `Clinical record`, since real evidence payloads are recipe-shaped, not `HealthRecord`-kind-shaped.
+2. **App-side adoption plan (Fotos, Edda, Vger + `one.provider` handoff):** See [surface-app-rollout-plan.md](surface-app-rollout-plan.md).

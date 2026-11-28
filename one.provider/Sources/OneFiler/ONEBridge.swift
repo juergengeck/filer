@@ -69,7 +69,7 @@ public actor ONEBridge: FilerBackend {
 
     // MARK: - IPC Communication
 
-    private func sendRequest(method: String, params: [String: Any]) async throws -> [String: Any] {
+    private func sendRequestRaw(method: String, params: [String: Any]) async throws -> Any? {
         requestId += 1
         let id = requestId
         let traceStarted = ProcessInfo.processInfo.systemUptime
@@ -99,10 +99,17 @@ public actor ONEBridge: FilerBackend {
             await debugLogger.error("← RPC Error (id: \(id)): code=\(code)")
             throw DomainWriteError.fromRPC(code: code, message: message)
         }
-        guard let result = json["result"] as? [String: Any] else {
+        // A JSON null result is a valid absent value (e.g. no thumbnail);
+        // a missing result key is malformed.
+        guard let raw = json["result"] else { throw ONEBridgeError.invalidResponse }
+        await debugLogger.debug("← RPC Response (id: \(id)): OK")
+        return raw is NSNull ? nil : raw
+    }
+
+    private func sendRequest(method: String, params: [String: Any]) async throws -> [String: Any] {
+        guard let result = try await sendRequestRaw(method: method, params: params) as? [String: Any] else {
             throw ONEBridgeError.invalidResponse
         }
-        await debugLogger.debug("← RPC Response (id: \(id)): OK")
         return result
     }
 
@@ -232,6 +239,23 @@ public actor ONEBridge: FilerBackend {
             throw ONEBridgeError.invalidResponse
         }
         return data
+    }
+
+    /// Resolve one folder's native thumbnail without touching directory entries.
+    /// Returns nil when the mount reports no thumbnail or the runtime predates
+    /// `filer:fetchThumbnail` (unknown-method `-32601` reads as absent).
+    public func fetchThumbnail(for item: ONEObject) async throws -> (data: Data, mimeType: String)? {
+        let path: String
+        if let itemPath = item.path { path = itemPath } else { path = try await resolvePath(item.id) }
+        do {
+            let result = try await sendRequestRaw(method: "fetchThumbnail", params: ["path": path])
+            guard let dict = result as? [String: Any] else { return nil }
+            guard let encoded = dict["content"] as? String, let mime = dict["mime"] as? String,
+                  let data = Data(base64Encoded: encoded) else { throw ONEBridgeError.invalidResponse }
+            return (data, mime)
+        } catch let error as NSError where error.domain == "one.filer.rpc" && error.code == -32601 {
+            return nil
+        }
     }
 
     /// Hydrate directly to disk without retaining a model-sized RPC response in memory.
