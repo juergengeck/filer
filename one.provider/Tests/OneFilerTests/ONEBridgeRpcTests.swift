@@ -181,13 +181,13 @@ final class ONEBridgeRpcTests: XCTestCase {
         createInterface({input: process.stdin}).on('line', line => {
           if (!ready) { ready = true; console.log(JSON.stringify({ready: true, owner: 'a'.repeat(64), instance: 'b'.repeat(64)})); return; }
           const request = JSON.parse(line);
-          console.log(JSON.stringify({event: 'filerChanged', containers: request.operation === 'invalid' ? ['/arbitrary/path'] : ['workingSet', 'filer:' + 'c'.repeat(64), 'ONE/System', '/Gesundheit', '/Files', '/Fotos', '/contacts', '/ONE/System/settings']}));
+          console.log(JSON.stringify({event: 'filerChanged', containers: request.operation === 'invalid' ? ['/arbitrary/path'] : ['workingSet', 'filer:' + 'c'.repeat(64), 'ONE/System', '/Gesundheit', '/Files', '/Bilder', '/Fotos', '/contacts', '/Chats', '/chats', '/ONE/System/settings']}));
           console.log(JSON.stringify({requestId: request.requestId, success: true, result: {status: 'ok'}}));
         });
         """.utf8).write(to: entry)
         let notification = expectation(description: "typed change notification")
         let runtime = NodeRuntimeProcess(node: URL(fileURLWithPath: node), entry: entry, preload: preload, onChange: { containers in
-            XCTAssertEqual(containers, ["workingSet", "filer:" + String(repeating: "c", count: 64), "ONE/System", "/Gesundheit", "/Files", "/Fotos", "/contacts", "/ONE/System/settings"])
+            XCTAssertEqual(containers, ["workingSet", "filer:" + String(repeating: "c", count: 64), "ONE/System", "/Gesundheit", "/Files", "/Bilder", "/Fotos", "/contacts", "/Chats", "/chats", "/ONE/System/settings"])
             notification.fulfill()
         })
         do {
@@ -210,7 +210,7 @@ final class ONEBridgeRpcTests: XCTestCase {
 
     /// Mounted publication paths remain bounded even when their roots expand.
     func testPublishedNotificationPathsRejectTraversal() {
-        for path in ["/Gesundheit", "/Files", "/Fotos", "/contacts", "/Gesundheit/Flexibel/Patient/Temperatur", "/Files/folder", "/Fotos/collection", "/contacts/Alice", "/ONE", "/ONE/System", "/ONE/System/journal", "/ONE/System/journal/qa-report.json", "/ONE/System/settings", "/ONE/System/settings/Filer/folders.json"] {
+        for path in ["/Gesundheit", "/Files", "/Bilder", "/Fotos", "/contacts", "/Chats", "/chats", "/Gesundheit/Flexibel/Patient/Temperatur", "/Files/folder", "/Bilder/Summer", "/Fotos/collection", "/contacts/Alice", "/Chats/General", "/chats/General", "/ONE", "/ONE/System", "/ONE/System/debug", "/ONE/System/debug/tries", "/ONE/System/journal", "/ONE/System/journal/qa-report.json", "/ONE/System/settings", "/ONE/System/settings/Filer/folders.json"] {
             XCTAssertTrue(NodeRuntimeProcess.isPublishedDirectory(path), path)
         }
         for path in ["/objects", "/objects/object-1/Shared with/Alice", "/arbitrary/path", "/FilesOther", "/Fotos/../ONE", "/Files/./item", "/Files//item", "/Gesundheit/", "/Files/a\\b", "/Fotos/a\0b", "/ONE/arbitrary", "/ONE/System/other", "/ONE/System/journal/../objects", "/ONE/System/journalOther"] {
