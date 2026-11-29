@@ -249,7 +249,8 @@ public actor ONEBridge: FilerBackend {
         if let itemPath = item.path { path = itemPath } else { path = try await resolvePath(item.id) }
         do {
             let result = try await sendRequestRaw(method: "fetchThumbnail", params: ["path": path])
-            guard let dict = result as? [String: Any] else { return nil }
+            guard let result else { return nil }
+            guard let dict = result as? [String: Any] else { throw ONEBridgeError.invalidResponse }
             guard let encoded = dict["content"] as? String, let mime = dict["mime"] as? String,
                   let data = Data(base64Encoded: encoded) else { throw ONEBridgeError.invalidResponse }
             return (data, mime)

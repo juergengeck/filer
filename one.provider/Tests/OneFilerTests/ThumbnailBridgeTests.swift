@@ -58,6 +58,8 @@ final class ThumbnailBridgeTests: XCTestCase {
     func testFetchThumbnailRejectsMalformedPayloads() async throws {
         let client = try bridge { _, _ in ["content": "!!!not-base64!!!", "mime": "image/png"] }
         await XCTAssertThrowsErrorAsync(try await client.fetchThumbnail(for: folder(named: "Dan")))
+        let nonObjectClient = try bridge { _, _ in "not-an-object" }
+        await XCTAssertThrowsErrorAsync(try await nonObjectClient.fetchThumbnail(for: folder(named: "Dan")))
     }
 }
 
