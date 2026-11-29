@@ -1,5 +1,6 @@
 /** Package the canonical API's installed runtime closure; never ship workspace symlinks. */
-import {cp, mkdir, readFile, realpath, rm, symlink, writeFile, copyFile, chmod, access} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile, copyFile, chmod, access} from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -57,6 +58,50 @@ async function resolvePackage(name, from) {
   }
 }
 
+/** Resolve or fetch one macOS architecture slice of @resvg/resvg-js for universal bundling. */
+async function resolveResvgSlice(source, version, arch, expectedLipoArch) {
+  const filename = `resvgjs.darwin-${arch}.node`;
+  const pkgName = `@resvg/resvg-js-darwin-${arch}`;
+  let slicePath;
+  try {
+    const pkgDir = await resolvePackage(pkgName, source);
+    slicePath = path.join(pkgDir, filename);
+    await access(slicePath);
+  } catch {
+    const cacheDir = path.join(provider, 'build/toolchain/resvg-js', version);
+    slicePath = path.join(cacheDir, filename);
+    try {
+      await access(slicePath);
+    } catch {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'onefiler-resvg-'));
+      try {
+        const tarball = execFileSync('npm', ['pack', `${pkgName}@${version}`, '--silent'], {
+          cwd: tempDir, encoding: 'utf8', timeout: 60000,
+        }).trim().split('\n').pop();
+        execFileSync('tar', ['-xzf', tarball, `package/${filename}`], {cwd: tempDir});
+        await mkdir(cacheDir, {recursive: true});
+        await copyFile(path.join(tempDir, 'package', filename), slicePath);
+      } finally {
+        await rm(tempDir, {recursive: true, force: true});
+      }
+    }
+  }
+  const archs = execFileSync('lipo', ['-archs', slicePath], {encoding: 'utf8'}).trim();
+  if (archs !== expectedLipoArch) {
+    throw new Error(`Expected ${expectedLipoArch} in ${slicePath}, found ${archs}`);
+  }
+  return slicePath;
+}
+
+/** Combine arm64 + x64 @resvg/resvg-js bindings into the universal binary loaded first on macOS. */
+async function bundleUniversalResvg(source, destination, version) {
+  const arm64 = await resolveResvgSlice(source, version, 'arm64', 'arm64');
+  const x64 = await resolveResvgSlice(source, version, 'x64', 'x86_64');
+  const universal = path.join(destination, 'resvgjs.darwin-universal.node');
+  execFileSync('lipo', ['-create', '-output', universal, arm64, x64]);
+  await chmod(universal, 0o644);
+}
+
 /** Preserve each installed dependency's resolution graph, including distinct versions and cycles. */
 async function copyPackage(source) {
   source = await realpath(source);
@@ -69,6 +114,9 @@ async function copyPackage(source) {
   installed.set(source, destination);
   const skipped = new Set(['node_modules', '.git', '.turbo', '.build', 'test', 'tests', '__tests__']);
   await cp(source, destination, {recursive: true, dereference: true, filter: file => file === source || (!path.basename(file).startsWith('.') && !skipped.has(path.basename(file)))});
+  if (manifest.name === '@resvg/resvg-js') {
+    await bundleUniversalResvg(source, destination, manifest.version);
+  }
   packages.push({name: manifest.name, version: manifest.version});
   const dependencyNames = manifest.name === '@vger/vger.core'
     ? [...vgerCoreFilerDeps]
@@ -121,6 +169,20 @@ execFileSync(path.join(output, 'node'), ['--jitless', '--input-type=module', '-e
     if (await response.text() !== 'filer-runtime-check') throw new Error('Bundled HTTP transport failed');
   } finally { server.close(); }
 `], {encoding: 'utf8', timeout: 15000});
+
+// Exercise universal resvg SVG->PNG rasterization and bundled Inter font under --jitless.
+if (apiTarget) {
+  execFileSync(path.join(output, 'node'), ['--jitless', '--input-type=module', '-e', `
+    import {createSurfaceEncoders} from ${JSON.stringify(path.join(apiTarget, 'dist/src/filer/surface-encoders.js'))};
+    const png = new Uint8Array(await createSurfaceEncoders().rasterizeSvgToPng(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><text x="4" y="20">OK</text></svg>'
+    ));
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    if (png.length < 64 || !sig.every((byte, idx) => png[idx] === byte)) {
+      throw new Error('Bundled SVG->PNG rasterizer did not produce a valid PNG');
+    }
+  `], {encoding: 'utf8', timeout: 15000});
+}
 
 const minimumMacOS = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :LSMinimumSystemVersion',
   path.join(provider, 'Resources/Info.plist')], {encoding: 'utf8'}).trim();

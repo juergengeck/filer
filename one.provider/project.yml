@@ -58,6 +58,7 @@ targets:
           ditto "$RUNTIME/runtime" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/runtime"
           cp "$RUNTIME/node" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/node"
           if [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
+            python3 "$SRCROOT/scripts/verify-macos-runtime.py" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/runtime" --list-mach-o | xargs -0 -n 1 codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --options runtime
             codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --options runtime --entitlements "$SRCROOT/Resources/Node.entitlements" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/node"
           fi
         inputFiles:
