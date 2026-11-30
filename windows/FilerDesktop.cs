@@ -376,6 +376,9 @@ sealed class Desktop : Form {
     Icon currentTrayIcon;
     string runtimeState = "Starting...";
     bool pairing;
+    bool signingInWithGlue;
+    Process glueEnrollProcess;
+    bool glueEnrollCancelled;
     bool quitting;
     bool busy;
 
@@ -393,6 +396,7 @@ sealed class Desktop : Form {
 
         var actions = new FlowLayoutPanel {Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8)};
         Add(actions, "Open folder", delegate { OpenFolder(null); return Task.FromResult(true); });
+        Add(actions, "Sign in with glue.one…", delegate { BeginGlueSignIn(); return Task.FromResult(true); });
         Add(actions, "Pair device…", PairDevice);
         Add(actions, "Settings…", async delegate { if (Setup()) await Restart(); });
         Add(actions, "Refresh devices", RefreshDevices);
@@ -513,6 +517,19 @@ sealed class Desktop : Form {
             }
         } else {
             trayMenu.Items.Add(new ToolStripMenuItem("Not configured") {Enabled = false});
+        }
+
+        trayMenu.Items.Add(new ToolStripSeparator());
+
+        var glueSignInItem = new ToolStripMenuItem(
+            signingInWithGlue ? "Signing in with glue.one…" : "Sign in with glue.one…",
+            null,
+            delegate { BeginGlueSignIn(); }
+        );
+        glueSignInItem.Enabled = !signingInWithGlue && !quitting;
+        trayMenu.Items.Add(glueSignInItem);
+        if (signingInWithGlue) {
+            trayMenu.Items.Add(new ToolStripMenuItem("Cancel glue.one Sign-In", null, delegate { CancelGlueSignIn(); }));
         }
 
         trayMenu.Items.Add(new ToolStripSeparator());
@@ -743,10 +760,224 @@ sealed class Desktop : Form {
         Process.Start("explorer.exe", "\"" + target + "\"");
     }
 
+    void CancelGlueSignIn() {
+        if (!signingInWithGlue) return;
+        glueEnrollCancelled = true;
+        try {
+            if (glueEnrollProcess != null && !glueEnrollProcess.HasExited) {
+                glueEnrollProcess.StandardInput.Close();
+            }
+        } catch {}
+    }
+
+    static string RandomHex(int byteLength) {
+        byte[] bytes = new byte[byteLength];
+        using (var rng = RandomNumberGenerator.Create()) {
+            rng.GetBytes(bytes);
+        }
+        var sb = new StringBuilder(byteLength * 2);
+        foreach (byte b in bytes) sb.Append(b.ToString("x2"));
+        return sb.ToString();
+    }
+
+    async void BeginGlueSignIn() {
+        if (signingInWithGlue || quitting) return;
+
+        string defaultMount = config != null && !String.IsNullOrWhiteSpace(Program.Text(config, "mountPoint"))
+            ? Program.Text(config, "mountPoint")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "OneFiler");
+        string defaultHint = (config != null && !String.IsNullOrWhiteSpace(Program.Text(config, "glueApiBase")))
+            ? ""
+            : Environment.UserName.ToLowerInvariant();
+
+        string loginHint = null;
+        string mountPoint = null;
+        using (var form = new Form {
+            Text = "Sign in with glue.one",
+            Icon = Icon,
+            Width = 520,
+            Height = 250,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen,
+            MaximizeBox = false,
+            MinimizeBox = false
+        }) {
+            form.Controls.Add(new Label {
+                Text = "Enter your registered glue.one name. Your browser will open so you can approve this PC with your glue.one passkey and sync Bilder, Chats, and Files automatically.",
+                Left = 14, Top = 12, Width = 478, Height = 44
+            });
+            form.Controls.Add(new Label {Text = "glue.one name", Left = 14, Top = 68, Width = 120});
+            var hintField = new TextBox {Left = 140, Top = 64, Width = 350, Text = defaultHint};
+            form.Controls.Add(hintField);
+
+            form.Controls.Add(new Label {Text = "Files folder", Left = 14, Top = 106, Width = 120});
+            var mountField = new TextBox {Left = 140, Top = 102, Width = 350, Text = defaultMount};
+            form.Controls.Add(mountField);
+
+            var continueButton = new Button {Text = "Continue", Left = 300, Top = 154, Width = 92, DialogResult = DialogResult.OK};
+            var cancelButton = new Button {Text = "Cancel", Left = 400, Top = 154, Width = 90, DialogResult = DialogResult.Cancel};
+            form.Controls.Add(continueButton);
+            form.Controls.Add(cancelButton);
+            form.AcceptButton = continueButton;
+            form.CancelButton = cancelButton;
+            form.Shown += delegate { hintField.Focus(); hintField.SelectAll(); };
+
+            if (form.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
+            loginHint = hintField.Text.Trim();
+            mountPoint = mountField.Text.Trim();
+        }
+
+        if (String.IsNullOrWhiteSpace(loginHint)) {
+            MessageBox.Show("Enter your glue.one name (for example, gecko).", "Sign in with glue.one", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (String.IsNullOrWhiteSpace(mountPoint)) {
+            MessageBox.Show("Choose a local folder for OneFiler.", "Sign in with glue.one", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        string stagingDir = Path.Combine(profile, "glue-" + Guid.NewGuid().ToString("N"));
+        string storageSecret = RandomHex(32);
+        string previousState = runtimeState;
+        bool enrolled = false;
+        signingInWithGlue = true;
+        glueEnrollCancelled = false;
+        UpdateStatus("Signing in with glue.one…");
+
+        try {
+            Directory.CreateDirectory(stagingDir);
+            var info = new ProcessStartInfo(
+                Path.Combine(Program.Bundle, "node.exe"),
+                "\"" + Path.Combine(Program.Bundle, "host.mjs") + "\" --glue-enroll"
+            ) {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                WorkingDirectory = Program.Bundle,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            info.EnvironmentVariables.Remove("NODE_OPTIONS");
+            info.EnvironmentVariables.Remove("NODE_PATH");
+
+            var resultTcs = new TaskCompletionSource<Dictionary<string, object>>();
+            var stderrLines = new StringBuilder();
+            using (var proc = new Process {StartInfo = info, EnableRaisingEvents = true}) {
+                glueEnrollProcess = proc;
+                proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs line) {
+                    if (line.Data == null) return;
+                    try {
+                        var msg = Program.Parse(line.Data);
+                        if (Program.Text(msg, "event") == "openAuthUrl") {
+                            string authUrl = Program.Text(msg, "url");
+                            if (!String.IsNullOrEmpty(authUrl)) {
+                                BeginInvoke(new Action(delegate {
+                                    try {
+                                        Process.Start(new ProcessStartInfo(authUrl) {UseShellExecute = true});
+                                        tray.ShowBalloonTip(6000, "OneFiler", "Approve OneFiler in your browser to finish signing in with glue.one.", ToolTipIcon.Info);
+                                    } catch (Exception launchErr) {
+                                        resultTcs.TrySetException(new Exception("Could not open your browser: " + launchErr.Message));
+                                    }
+                                }));
+                            }
+                            return;
+                        }
+                        if (msg.ContainsKey("success")) {
+                            if (Convert.ToBoolean(msg["success"])) {
+                                resultTcs.TrySetResult((Dictionary<string, object>)msg["result"]);
+                            } else {
+                                string errMsg = Program.Text(msg, "error");
+                                resultTcs.TrySetException(new Exception(String.IsNullOrWhiteSpace(errMsg) ? "glue.one sign-in failed." : errMsg));
+                            }
+                        }
+                    } catch (Exception parseErr) {
+                        resultTcs.TrySetException(new Exception("Invalid response from glue.one enrollment helper: " + parseErr.Message));
+                    }
+                };
+                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
+                    if (line.Data != null && stderrLines.Length < 4000) stderrLines.AppendLine(line.Data);
+                };
+                proc.Exited += delegate {
+                    if (!resultTcs.Task.IsCompleted) {
+                        if (glueEnrollCancelled) resultTcs.TrySetCanceled();
+                        else resultTcs.TrySetException(new Exception("glue.one enrollment ended unexpectedly."));
+                    }
+                };
+
+                if (!proc.Start()) throw new Exception("Could not start the glue.one enrollment helper.");
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+                proc.StandardInput.WriteLine(Program.Json(new {
+                    directory = stagingDir,
+                    loginHint,
+                    storageSecret,
+                    transport = "loopback"
+                }));
+                proc.StandardInput.Flush();
+
+                var timeout = Task.Delay(TimeSpan.FromMinutes(5));
+                if (await Task.WhenAny(resultTcs.Task, timeout) != resultTcs.Task) {
+                    try { proc.StandardInput.Close(); } catch {}
+                    throw new Exception("glue.one sign-in timed out after 5 minutes.");
+                }
+                Dictionary<string, object> result = await resultTcs.Task;
+                try { proc.StandardInput.Close(); } catch {}
+                await Task.Run(delegate { proc.WaitForExit(5000); });
+
+                string email = Program.Text(result, "email");
+                string handle = Program.Text(result, "handle");
+                string instanceName = Program.Text(result, "instanceName");
+                string apiBase = Program.Text(result, "apiBase");
+                string commServerUrl = Program.Text(result, "commServerUrl");
+                if (String.IsNullOrWhiteSpace(handle)) handle = loginHint;
+
+                var nextConfig = new Dictionary<string, object> {
+                    {"email", email},
+                    {"secret", storageSecret},
+                    {"name", handle},
+                    {"instanceName", instanceName},
+                    {"displayName", handle},
+                    {"directory", stagingDir},
+                    {"mountPoint", mountPoint},
+                    {"commServerUrl", commServerUrl},
+                    {"inviteUrlPrefix", "https://refinio.one/invite"},
+                    {"glueApiBase", apiBase}
+                };
+                Program.Save(profile, nextConfig);
+                config = nextConfig;
+                enrolled = true;
+            }
+
+            await Run(Restart);
+            tray.ShowBalloonTip(7000, "Connected to glue.one", "OneFiler is signed in as " + Program.Text(config, "email") + " and syncing to " + Program.Text(config, "mountPoint") + ".", ToolTipIcon.Info);
+        } catch (TaskCanceledException) {
+            UpdateStatus(runtime != null && runtime.Running ? "Running" : previousState);
+        } catch (Exception error) {
+            UpdateStatus(runtime != null && runtime.Running ? "Running" : previousState);
+            if (!glueEnrollCancelled) {
+                Notice("glue.one sign-in failed: " + error.Message);
+            }
+        } finally {
+            glueEnrollProcess = null;
+            signingInWithGlue = false;
+            if (!enrolled) {
+                try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true); } catch {}
+            }
+        }
+    }
+
     async void Quit() {
         if (busy || quitting) return;
         busy = true;
-        try { UpdateStatus("Stopping..."); if (runtime != null) { await runtime.Stop(); runtime.Dispose(); } quitting = true; Close(); }
+        try {
+            CancelGlueSignIn();
+            UpdateStatus("Stopping...");
+            if (runtime != null) { await runtime.Stop(); runtime.Dispose(); }
+            quitting = true;
+            Close();
+        }
         catch (Exception error) { Notice(error.Message); }
         finally { busy = false; }
     }
