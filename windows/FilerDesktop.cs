@@ -172,8 +172,7 @@ static class Program {
                 if (command) { Smoke(profile).GetAwaiter().GetResult(); return 0; }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                bool startInTray = (args.Length == 1 && args[0] == "--background") || File.Exists(Path.Combine(profile, "profile.dat"));
-                Application.Run(new Desktop(profile, startInTray));
+                Application.Run(new Desktop(profile, true));
             }
             return 0;
         } catch (Exception error) {
@@ -431,12 +430,13 @@ sealed class Desktop : Form {
                 Opacity = 1;
             }
             await Run(async delegate {
-                if (File.Exists(Path.Combine(profile, "profile.dat"))) config = Program.Load(profile);
-                else {
-                    ShowManagementWindow();
-                    if (!Setup()) { quitting = true; Close(); return; }
+                if (File.Exists(Path.Combine(profile, "profile.dat"))) {
+                    config = Program.Load(profile);
+                    await Restart();
+                } else {
+                    UpdateStatus("Not configured");
+                    tray.ShowBalloonTip(6000, "OneFiler", "Click the olive icon in the notification area to configure OneFiler.", ToolTipIcon.Info);
                 }
-                await Restart();
             });
         };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
