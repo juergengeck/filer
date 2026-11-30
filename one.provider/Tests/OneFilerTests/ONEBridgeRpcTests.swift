@@ -106,7 +106,7 @@ final class ONEBridgeRpcTests: XCTestCase {
         )
         let forcedVersion = try XCTUnwrap(forcedWriteVersion)
         let forcedRoot = try await bridge.getChildren(parentId: "/")
-        XCTAssertTrue(forcedRoot.contains { $0.name == "Fotos" })
+        XCTAssertTrue(forcedRoot.contains { $0.name == "Bilder" })
         let automaticSettings = Data("""
         {
           "$type$": "FilerFolderSettings",
@@ -126,9 +126,9 @@ final class ONEBridgeRpcTests: XCTestCase {
         )
         let automaticRoot = try await bridge.getChildren(parentId: "/")
         XCTAssertTrue(automaticRoot.contains { $0.name == "Files" })
-        XCTAssertTrue(automaticRoot.first { $0.name == "Fotos" }?.canAddChildren == true)
-        let children = try await bridge.getChildren(parentId: "chats")
-        XCTAssertFalse(children.isEmpty)
+        XCTAssertTrue(automaticRoot.first { $0.name == "Bilder" }?.canAddChildren == true)
+        let children = try await bridge.getChildren(parentId: "Chats")
+        XCTAssertTrue(children.isEmpty)
         var workingItems: [ONEObject] = []
         var page: Data?
         repeat {
@@ -136,18 +136,19 @@ final class ONEBridgeRpcTests: XCTestCase {
             workingItems.append(contentsOf: result.items)
             page = result.nextPage
         } while page != nil
-        for mount in ["/Files", "/Fotos", "/contacts", "/ONE/System/models", "/ONE/System/journal", "/ONE/System/settings"] {
+        for mount in ["/Files", "/Bilder", "/contacts", "/ONE/System/models", "/ONE/System/journal", "/ONE/System/settings"] {
             XCTAssertTrue(workingItems.contains { $0.path == mount }, mount)
         }
         XCTAssertFalse(workingItems.contains { $0.path == "/Gesundheit" })
         XCTAssertFalse(workingItems.contains { $0.path == "/objects" })
         XCTAssertTrue(workingItems.first { $0.path == "/Files" }?.canAddChildren == true)
-        let reconciled = try await bridge.reconcileImportedItem(parentId: "/", name: "chats", data: nil, isDirectory: true)
+        XCTAssertTrue(workingItems.first { $0.path == "/Bilder" }?.canAddChildren == true)
+        let reconciled = try await bridge.reconcileImportedItem(parentId: "/", name: "Chats", data: nil, isDirectory: true)
         XCTAssertEqual(reconciled?.type, .folder)
         let missing = try await bridge.reconcileImportedItem(parentId: "/", name: "missing-reimport-item", data: nil, isDirectory: true)
         XCTAssertNil(missing)
         do {
-            _ = try await bridge.reconcileImportedItem(parentId: "/", name: "chats", data: Data(), isDirectory: false)
+            _ = try await bridge.reconcileImportedItem(parentId: "/", name: "Chats", data: Data(), isDirectory: false)
             XCTFail("Reimport must reject a directory/file collision")
         } catch { XCTAssertEqual((error as NSError).code, CocoaError.fileWriteFileExists.rawValue) }
         let request: [String: Any] = ["operation": "introspection:listOperations", "request": [:],
