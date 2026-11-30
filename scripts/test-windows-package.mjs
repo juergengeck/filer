@@ -47,7 +47,7 @@ try {
         const result = JSON.parse((await run(executable, ['--smoke', profile])).trim());
         assert.equal(result.ready, true);
         assert.equal(result.devices, 1);
-        for (const name of ['Files', 'Fotos', 'ONE']) assert.ok(result.root.children.includes(name));
+        for (const name of ['Bilder', 'Chats', 'Files', 'ONE']) assert.ok(result.root.children.includes(name));
     }
     const keep = path.join(installed, 'user-note.txt');
     await writeFile(keep, 'Preserve unlisted files');

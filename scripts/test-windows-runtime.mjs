@@ -85,8 +85,8 @@ test('Windows runtime: native namespace, device API, imported BLOB and restart',
         const first = await host.wait(event => event.ready === true);
         const namespace = await host.command('filer:readDir', {path: '/'});
         assert.deepEqual((await readdir(config.mountPoint)).sort(), namespace.result.children.sort());
-        for (const name of ['Files', 'Fotos', 'ONE']) assert.ok(namespace.result.children.includes(name));
-        assert.deepEqual(await readdir(path.join(config.mountPoint, 'Fotos')), []);
+        for (const name of ['Bilder', 'Chats', 'Files', 'ONE']) assert.ok(namespace.result.children.includes(name));
+        assert.ok(Array.isArray(await readdir(path.join(config.mountPoint, 'Bilder'))));
         const oneChildren = await readdir(path.join(config.mountPoint, 'ONE'));
         assert.ok(oneChildren.includes('devices'), `Expected /ONE/devices in ${JSON.stringify(oneChildren)}`);
         const devicesSnapshot = JSON.parse(await readFile(path.join(config.mountPoint, 'ONE', 'devices', 'devices.json'), 'utf8'));

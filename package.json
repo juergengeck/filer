@@ -6,8 +6,10 @@
   "description": "Workspace orchestration for the ONE Filer platform providers",
   "scripts": {
     "package:windows": "npm --prefix windows run package",
+    "publish:windows:refinio": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File windows/publish-to-refinio-one.ps1",
     "test:windows": "pnpm --dir one.projfs test",
     "test:windows:runtime": "node --test scripts/test-windows-runtime.mjs",
+    "test:windows:installer": "node scripts/test-windows-installer.mjs dist/OneFiler-1.0.5-setup.exe",
     "test:windows:collections": "node scripts/test-files-collections-integration.mjs --native",
     "start:windows": "node scripts/windows-filer.mjs",
     "build": "node ./scripts/run-workspace-script.mjs build",

@@ -90,8 +90,8 @@ static class Program {
                     throw new Exception("Expected exactly one current device.");
                 var root = (Dictionary<string, object>)await runtime.Call("filer:readDir", new {path = "/"});
                 if (root.ContainsKey("error")) throw new Exception("Filesystem root is unavailable.");
-                if (!Directory.Exists(Path.Combine(Program.Text(Load(profile), "mountPoint"), "Fotos")))
-                    throw new Exception("Native Fotos directory is unavailable.");
+                if (!Directory.Exists(Path.Combine(Program.Text(Load(profile), "mountPoint"), "Bilder")))
+                    throw new Exception("Native Bilder directory is unavailable.");
                 Console.WriteLine(Program.Json(new {ready = true, devices = devices.Count, root = root["result"]}));
             } catch (Exception error) { failure = error; }
             await runtime.Stop();
