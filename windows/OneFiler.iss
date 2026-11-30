@@ -25,6 +25,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
 OutputBaseFilename=OneFiler-{#MyAppVersion}-setup
+SetupIconFile={#SourceDir}\app.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

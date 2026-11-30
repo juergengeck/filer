@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {builtinModules, createRequire} from 'node:module';
 import path from 'node:path';
+import {generateWindowsIcons} from './generate-icons.mjs';
 
 const repository = path.resolve(import.meta.dirname, '..');
 if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Package on Windows x64 with the matching built ProjFS addon');
@@ -51,8 +52,9 @@ for (const pkgName of ['@resvg/resvg-js', '@resvg/resvg-js-win32-x64-msvc']) {
   resvgPackages.push([pkgRoot, pkgManifest]);
 }
 for (const name of ['Install.ps1', 'Uninstall.ps1', 'README.md']) await copyFile(path.join(import.meta.dirname, name), path.join(output, name));
+const {appIcon} = await generateWindowsIcons({repository, outputDir: output});
 const compiler = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
-execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/out:' + path.join(output, 'Filer.exe'),
+execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/win32icon:' + appIcon, '/out:' + path.join(output, 'Filer.exe'),
   '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll', '/reference:System.Security.dll',
   path.join(import.meta.dirname, 'FilerDesktop.cs')], {stdio: 'inherit'});
 

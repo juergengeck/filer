@@ -5,23 +5,102 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
-// Native Windows shell. All filesystem, pairing and Devices operations remain
-// in the canonical ONE runtime, reached only through this process's private pipes.
+// Native Windows taskbar shell mirroring macOS MenuBarApp. All filesystem,
+// pairing and Devices operations remain in the canonical ONE runtime, reached
+// only through this process's private pipes.
 static class Program {
     internal static string Bundle = AppDomain.CurrentDomain.BaseDirectory;
+    internal static string Version = ReadBundleVersion();
+    internal const string DownloadsUrl = "https://refinio.one/downloads";
+    internal const string RunRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    internal const string RunRegistryName = "RefinioOneFiler";
+
+    static string ReadBundleVersion() {
+        try {
+            string manifestPath = Path.Combine(Bundle, "manifest.json");
+            if (File.Exists(manifestPath)) {
+                var parsed = Parse(File.ReadAllText(manifestPath, Encoding.UTF8));
+                string version = Text(parsed, "version");
+                if (!String.IsNullOrWhiteSpace(version)) return version.Trim();
+            }
+        } catch {}
+        return "";
+    }
+
     internal static Dictionary<string, object> Parse(string text) {
         return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
     }
     internal static string Json(object value) { return new JavaScriptSerializer().Serialize(value); }
     internal static string Text(Dictionary<string, object> value, string key) {
-        return value.ContainsKey(key) ? Convert.ToString(value[key]) : "";
+        return value != null && value.ContainsKey(key) && value[key] != null ? Convert.ToString(value[key]) : "";
+    }
+    internal static string ActivationEventName(string profile) {
+        using (var sha = SHA256.Create()) {
+            byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(profile).ToLowerInvariant()));
+            var sb = new StringBuilder("Local\\RefinioOneFilerActivate_");
+            for (int i = 0; i < 8; i++) sb.Append(digest[i].ToString("x2"));
+            return sb.ToString();
+        }
+    }
+    internal static bool IsLightTaskbar() {
+        try {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")) {
+                if (key != null) {
+                    object val = key.GetValue("SystemUsesLightTheme");
+                    if (val != null) return Convert.ToInt32(val) != 0;
+                }
+            }
+        } catch {}
+        return false;
+    }
+    internal static Icon LoadAppIcon() {
+        try {
+            string path = Path.Combine(Bundle, "app.ico");
+            if (File.Exists(path)) return new Icon(path);
+        } catch {}
+        return SystemIcons.Application;
+    }
+    internal static Icon LoadTrayIcon() {
+        try {
+            string name = IsLightTaskbar() ? "tray-light.ico" : "tray-dark.ico";
+            string path = Path.Combine(Bundle, name);
+            if (File.Exists(path)) return new Icon(path, SystemInformation.SmallIconSize);
+        } catch {}
+        return LoadAppIcon();
+    }
+    internal static bool IsAutostartEnabled() {
+        try {
+            using (var key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, false)) {
+                if (key != null && !String.IsNullOrWhiteSpace(Convert.ToString(key.GetValue(RunRegistryName)))) return true;
+            }
+            string startupLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Refinio Filer.lnk");
+            if (File.Exists(startupLink)) return true;
+        } catch {}
+        return false;
+    }
+    internal static void SetAutostart(bool enabled) {
+        string exe = Path.Combine(Bundle, "Filer.exe");
+        using (var key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, true)) {
+            if (key != null) {
+                if (enabled) key.SetValue(RunRegistryName, "\"" + exe + "\" --background", RegistryValueKind.String);
+                else key.DeleteValue(RunRegistryName, false);
+            }
+        }
+        if (!enabled) {
+            string startupLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Refinio Filer.lnk");
+            if (File.Exists(startupLink)) {
+                try { File.Delete(startupLink); } catch {}
+            }
+        }
     }
     internal static void Validate(Dictionary<string, object> config, string profile) {
         foreach (string key in new [] {"email", "name", "secret", "mountPoint", "directory", "commServerUrl", "inviteUrlPrefix"})
@@ -38,6 +117,15 @@ static class Program {
         Uri uri;
         if (!Uri.TryCreate(Text(config, "commServerUrl"), UriKind.Absolute, out uri) || (uri.Scheme != "ws" && uri.Scheme != "wss"))
             throw new Exception("The communication server must use ws:// or wss://.");
+        string glueApi = Text(config, "glueApiBase").Trim();
+        if (glueApi.Length > 0) {
+            Uri glueUri;
+            if (!Uri.TryCreate(glueApi, UriKind.Absolute, out glueUri) || (glueUri.Scheme != "http" && glueUri.Scheme != "https"))
+                throw new Exception("The glue.one API URL must use https:// or http://.");
+            config["glueApiBase"] = glueApi;
+        } else {
+            config.Remove("glueApiBase");
+        }
         config["mountPoint"] = mount;
         config["directory"] = Path.GetFullPath(Text(config, "directory"));
     }
@@ -65,18 +153,33 @@ static class Program {
         else if (args.Length > 0 && !(args.Length == 1 && args[0] == "--background")) return 2;
         try {
             Directory.CreateDirectory(profile);
-            using (var guard = new FileStream(Path.Combine(profile, "host.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
+            FileStream guard = null;
+            try {
+                guard = new FileStream(Path.Combine(profile, "host.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            } catch (IOException) {
+                if (!command) {
+                    try {
+                        EventWaitHandle existing = EventWaitHandle.OpenExisting(ActivationEventName(profile));
+                        existing.Set();
+                        existing.Dispose();
+                        return 0;
+                    } catch {}
+                }
+                throw new Exception("OneFiler is already running for this profile.");
+            }
+            using (guard) {
                 if (command && args[0] == "--configure-stdin") { Save(profile, Parse(Console.ReadLine())); return 0; }
                 if (command) { Smoke(profile).GetAwaiter().GetResult(); return 0; }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new Desktop(profile, args.Length == 1));
+                bool startInTray = (args.Length == 1 && args[0] == "--background") || File.Exists(Path.Combine(profile, "profile.dat"));
+                Application.Run(new Desktop(profile, startInTray));
             }
             return 0;
         } catch (Exception error) {
             // Never print decrypted configuration or bootstrap credentials.
             if (command) Console.Error.WriteLine(error.Message);
-            else MessageBox.Show(error.Message, "Filer could not start", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else MessageBox.Show(error.Message, "OneFiler could not start", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -97,6 +200,89 @@ static class Program {
             await runtime.Stop();
             if (failure != null) throw failure;
         }
+    }
+}
+
+sealed class PairingEnvelope {
+    public bool IsDeviceEnrollment;
+    public Dictionary<string, object> Invitation;
+    public string Email;
+    public string EnrollmentOwner;
+
+    static bool IsHash(string value) {
+        if (String.IsNullOrEmpty(value) || value.Length != 64) return false;
+        foreach (char ch in value) {
+            bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static string QueryParam(string query, string name) {
+        if (String.IsNullOrEmpty(query)) return "";
+        string q = query.StartsWith("?") ? query.Substring(1) : query;
+        foreach (string part in q.Split('&')) {
+            int eq = part.IndexOf('=');
+            if (eq <= 0) continue;
+            if (Uri.UnescapeDataString(part.Substring(0, eq)) == name) {
+                return Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
+            }
+        }
+        return "";
+    }
+
+    public static PairingEnvelope Parse(string text) {
+        if (String.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > 65536)
+            throw new Exception("Paste a complete ONE pairing invitation link.");
+        Uri uri;
+        if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out uri) ||
+            (uri.Scheme != "https" && uri.Scheme != "http") ||
+            String.IsNullOrEmpty(uri.Host) ||
+            String.IsNullOrEmpty(uri.Fragment) || uri.Fragment.Length < 2)
+            throw new Exception("Paste a complete ONE pairing invitation link.");
+
+        string fragmentJson = Uri.UnescapeDataString(uri.Fragment.Substring(1));
+        Dictionary<string, object> invitation;
+        try { invitation = Program.Parse(fragmentJson); }
+        catch { throw new Exception("Paste a complete ONE pairing invitation link."); }
+        if (invitation == null) throw new Exception("Paste a complete ONE pairing invitation link.");
+
+        string token = Program.Text(invitation, "token");
+        string publicKey = Program.Text(invitation, "publicKey");
+        string address = Program.Text(invitation, "url");
+        Uri endpoint;
+        if (String.IsNullOrEmpty(token) || !IsHash(publicKey) ||
+            !Uri.TryCreate(address, UriKind.Absolute, out endpoint) ||
+            (endpoint.Scheme != "wss" && endpoint.Scheme != "ws") ||
+            String.IsNullOrEmpty(endpoint.Host))
+            throw new Exception("Paste a complete ONE pairing invitation link.");
+
+        int protocolVersion = 0;
+        if (invitation.ContainsKey("pairingProtocolVersion") && invitation["pairingProtocolVersion"] != null) {
+            Int32.TryParse(Convert.ToString(invitation["pairingProtocolVersion"]), out protocolVersion);
+        }
+        if (protocolVersion != 2)
+            throw new Exception("This invitation uses an unsupported pairing version. Create a new invitation in the other app.");
+
+        string email = QueryParam(uri.Query, "fe");
+        string queryOwner = QueryParam(uri.Query, "fdi");
+        string fragmentOwner = Program.Text(invitation, "deviceEnrollmentPersonId");
+        if (!String.IsNullOrEmpty(queryOwner) && !String.IsNullOrEmpty(fragmentOwner) && queryOwner != fragmentOwner)
+            throw new Exception("This invitation names conflicting enrollment owners. Create a new invitation in the other app.");
+
+        string owner = !String.IsNullOrEmpty(queryOwner) ? queryOwner : fragmentOwner;
+        string relation = Program.Text(invitation, "identityRelation");
+        string mode = Program.Text(invitation, "mode");
+        bool isEnrollment = mode == "IoM" || relation == "same-person" || relation == "device-enrollment" || !String.IsNullOrEmpty(owner);
+        if (isEnrollment && !IsHash(owner))
+            throw new Exception("This enrollment invitation names no verifiable owner. Create a new invitation in the other app.");
+
+        return new PairingEnvelope {
+            IsDeviceEnrollment = isEnrollment,
+            Invitation = invitation,
+            Email = email,
+            EnrollmentOwner = owner
+        };
     }
 }
 
@@ -138,7 +324,7 @@ sealed class Runtime : IDisposable {
         child.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
             if (line.Data != null && line.Data.StartsWith("Filer runtime initialization failed")) Announce("Runtime initialization failed. Check your settings and ProjFS installation.");
         };
-        child.Exited += delegate { if (!stopping) Fail(new Exception("Filer runtime stopped unexpectedly.")); };
+        child.Exited += delegate { if (!stopping) Fail(new Exception("OneFiler runtime stopped unexpectedly.")); };
         if (!child.Start()) throw new Exception("Could not start the bundled runtime.");
         child.BeginOutputReadLine(); child.BeginErrorReadLine();
         child.StandardInput.WriteLine(Program.Json(config));
@@ -154,7 +340,7 @@ sealed class Runtime : IDisposable {
         if (!stopping) Announce(error.Message);
     }
     public async Task<object> Call(string operation, object request) {
-        if (!Running) throw new Exception("Filer is not running.");
+        if (!Running) throw new Exception("OneFiler is not running.");
         string id = Interlocked.Increment(ref sequence).ToString();
         var result = new TaskCompletionSource<object>();
         pending[id] = result;
@@ -175,81 +361,266 @@ sealed class Runtime : IDisposable {
 }
 
 sealed class Desktop : Form {
+    static readonly MethodInfo ShowTrayContextMenu = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
     readonly string profile;
-    readonly bool background;
+    readonly bool startInTray;
+    readonly EventWaitHandle activationEvent;
+    readonly RegisteredWaitHandle activationRegistration;
     Runtime runtime;
     Dictionary<string, object> config;
-    readonly Label status = new Label {AutoSize = true, Text = "Starting..."};
-    readonly ListBox errors = new ListBox {Dock = DockStyle.Bottom, Height = 85};
+    readonly List<Dictionary<string, object>> cachedDevices = new List<Dictionary<string, object>>();
+    readonly Label status = new Label {AutoSize = true, Text = "Starting...", Margin = new Padding(8, 6, 4, 4)};
+    readonly ListBox errors = new ListBox {Dock = DockStyle.Bottom, Height = 90};
     readonly ListView devices = new ListView {Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false};
-    readonly NotifyIcon tray = new NotifyIcon {Icon = SystemIcons.Application, Text = "Filer", Visible = true};
+    readonly NotifyIcon tray = new NotifyIcon {Visible = true};
+    readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+    Icon currentTrayIcon;
+    string runtimeState = "Starting...";
+    bool pairing;
     bool quitting;
     bool busy;
-    public Desktop(string profile, bool background) {
-        this.profile = profile; this.background = background;
-        Text = "Filer · Settings and Devices"; Width = 740; Height = 460; MinimumSize = new Size(640, 400);
+
+    public Desktop(string profile, bool startInTray) {
+        this.profile = profile;
+        this.startInTray = startInTray;
+        Icon = Program.LoadAppIcon();
+        Text = String.IsNullOrEmpty(Program.Version) ? "OneFiler" : "OneFiler " + Program.Version + " · Settings and Devices";
+        Width = 760; Height = 480; MinimumSize = new Size(640, 400);
+        ShowInTaskbar = !startInTray;
+        if (startInTray) {
+            WindowState = FormWindowState.Minimized;
+            Opacity = 0;
+        }
+
         var actions = new FlowLayoutPanel {Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8)};
-        Add(actions, "Open folder", delegate { OpenFolder(); return Task.FromResult(true); });
-        Add(actions, "Settings", async delegate { if (Setup()) await Restart(); });
+        Add(actions, "Open folder", delegate { OpenFolder(null); return Task.FromResult(true); });
+        Add(actions, "Pair device…", PairDevice);
+        Add(actions, "Settings…", async delegate { if (Setup()) await Restart(); });
         Add(actions, "Refresh devices", RefreshDevices);
         Add(actions, "Rename device", RenameDevice);
         Add(actions, "Forget device", ForgetDevice);
         Add(actions, "Restart", Restart);
         actions.Controls.Add(status);
-        devices.Columns.Add("Device", 240); devices.Columns.Add("Platform", 110); devices.Columns.Add("Connection", 150);
+        devices.Columns.Add("Device", 260); devices.Columns.Add("Platform", 110); devices.Columns.Add("Connection", 160);
         Controls.Add(devices); Controls.Add(errors); Controls.Add(actions);
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Open folder", null, async delegate { await Run(delegate { OpenFolder(); return Task.FromResult(true); }); });
-        menu.Items.Add("Settings and Devices", null, delegate { Show(); WindowState = FormWindowState.Normal; Activate(); });
-        menu.Items.Add("Quit Filer", null, delegate { Quit(); });
-        tray.ContextMenuStrip = menu;
-        tray.DoubleClick += delegate { Show(); WindowState = FormWindowState.Normal; Activate(); };
+
+        UpdateTrayIcon();
+        trayMenu.Opening += delegate { RebuildTrayMenu(); };
+        tray.ContextMenuStrip = trayMenu;
+        tray.MouseUp += delegate(object sender, MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left) {
+                RebuildTrayMenu();
+                if (ShowTrayContextMenu != null) ShowTrayContextMenu.Invoke(tray, null);
+                else trayMenu.Show(Cursor.Position);
+            }
+        };
+        tray.DoubleClick += delegate { OpenFolder(null); };
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+
+        bool createdNew;
+        activationEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ActivationEventName(profile), out createdNew);
+        activationRegistration = ThreadPool.RegisterWaitForSingleObject(activationEvent, delegate {
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(ShowManagementWindow));
+        }, null, -1, false);
+
+        UpdateStatus("Starting...");
+
         Shown += async delegate {
-            if (background) Hide();
+            if (startInTray) {
+                Hide();
+                Opacity = 1;
+            }
             await Run(async delegate {
                 if (File.Exists(Path.Combine(profile, "profile.dat"))) config = Program.Load(profile);
-                else if (!Setup()) { quitting = true; Close(); return; }
+                else {
+                    ShowManagementWindow();
+                    if (!Setup()) { quitting = true; Close(); return; }
+                }
                 await Restart();
             });
         };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
-            if (!quitting) { e.Cancel = true; if (e.CloseReason == CloseReason.UserClosing) Hide(); else Quit(); }
+            if (!quitting) {
+                e.Cancel = true;
+                if (e.CloseReason == CloseReason.UserClosing) HideToTray();
+                else Quit();
+            }
         };
-        FormClosed += delegate { tray.Visible = false; tray.Dispose(); };
+        FormClosed += delegate {
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            try { activationRegistration.Unregister(null); } catch {}
+            try { activationEvent.Dispose(); } catch {}
+            tray.Visible = false;
+            tray.Dispose();
+            if (currentTrayIcon != null) { currentTrayIcon.Dispose(); currentTrayIcon = null; }
+        };
     }
+
+    void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e) {
+        if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(UpdateTrayIcon));
+    }
+
+    void UpdateTrayIcon() {
+        Icon next = Program.LoadTrayIcon();
+        Icon previous = currentTrayIcon;
+        currentTrayIcon = next;
+        tray.Icon = next;
+        if (previous != null && previous != Icon) previous.Dispose();
+    }
+
+    void UpdateStatus(string state) {
+        runtimeState = state;
+        status.Text = state;
+        string prefix = String.IsNullOrEmpty(Program.Version) ? "OneFiler" : "OneFiler " + Program.Version;
+        string tip = prefix + " — " + state;
+        if (tip.Length > 63) tip = tip.Substring(0, 63);
+        tray.Text = tip;
+    }
+
+    void ShowManagementWindow() {
+        ShowInTaskbar = true;
+        Opacity = 1;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        BringToFront();
+    }
+
+    void HideToTray() {
+        Hide();
+        ShowInTaskbar = false;
+    }
+
+    void RebuildTrayMenu() {
+        trayMenu.Items.Clear();
+
+        string headerText = String.IsNullOrEmpty(Program.Version) ? "OneFiler" : "OneFiler " + Program.Version;
+        var header = new ToolStripMenuItem(headerText) {Enabled = false};
+        header.Font = new Font(header.Font, FontStyle.Bold);
+        trayMenu.Items.Add(header);
+
+        trayMenu.Items.Add(new ToolStripMenuItem("Runtime: " + runtimeState) {Enabled = false});
+
+        if (config != null) {
+            string email = Program.Text(config, "email");
+            string glueApi = Program.Text(config, "glueApiBase");
+            string identityText = !String.IsNullOrEmpty(glueApi)
+                ? "glue.one: " + email
+                : (email.EndsWith("@filer.local", StringComparison.OrdinalIgnoreCase) ? "Local ONE runtime" : "Identity: " + email);
+            trayMenu.Items.Add(new ToolStripMenuItem(identityText) {Enabled = false});
+            if (!String.IsNullOrEmpty(glueApi)) {
+                trayMenu.Items.Add(new ToolStripMenuItem("Sync: glue.one IoM + contacts") {Enabled = false, ToolTipText = glueApi});
+            }
+        } else {
+            trayMenu.Items.Add(new ToolStripMenuItem("Not configured") {Enabled = false});
+        }
+
+        trayMenu.Items.Add(new ToolStripSeparator());
+
+        var openFolder = new ToolStripMenuItem("Open Folder", null, async delegate { await Run(delegate { OpenFolder(null); return Task.FromResult(true); }); });
+        openFolder.Enabled = config != null;
+        trayMenu.Items.Add(openFolder);
+
+        if (config != null) {
+            string mount = Program.Text(config, "mountPoint");
+            var foldersMenu = new ToolStripMenuItem("Browse Folders");
+            foreach (string sub in new [] {"Bilder", "Chats", "Files", "ONE"}) {
+                string folderName = sub;
+                var item = new ToolStripMenuItem(folderName, null, async delegate {
+                    await Run(delegate { OpenFolder(folderName); return Task.FromResult(true); });
+                });
+                item.Enabled = runtime != null && runtime.Running && Directory.Exists(Path.Combine(mount, folderName));
+                foldersMenu.DropDownItems.Add(item);
+            }
+            trayMenu.Items.Add(foldersMenu);
+        }
+
+        var pairItem = new ToolStripMenuItem(pairing ? "Pairing…" : "Pair with Another Device…", null, async delegate { await Run(PairDevice); });
+        pairItem.Enabled = !pairing && runtime != null && runtime.Running;
+        trayMenu.Items.Add(pairItem);
+
+        var devicesMenu = new ToolStripMenuItem("Devices (" + cachedDevices.Count + ")");
+        if (cachedDevices.Count == 0) {
+            devicesMenu.DropDownItems.Add(new ToolStripMenuItem("No devices loaded") {Enabled = false});
+        } else {
+            foreach (var item in cachedDevices) {
+                bool current = Convert.ToBoolean(item["isCurrentDevice"]);
+                string label = Program.Text(item, "name") + (current ? " (this device)" : " · " + Program.Text(item, "connectionState"));
+                devicesMenu.DropDownItems.Add(new ToolStripMenuItem(label) {Enabled = false});
+            }
+        }
+        devicesMenu.DropDownItems.Add(new ToolStripSeparator());
+        devicesMenu.DropDownItems.Add(new ToolStripMenuItem("Manage Devices…", null, delegate { ShowManagementWindow(); }));
+        trayMenu.Items.Add(devicesMenu);
+
+        trayMenu.Items.Add(new ToolStripSeparator());
+
+        trayMenu.Items.Add(new ToolStripMenuItem("Settings and Devices…", null, delegate { ShowManagementWindow(); }));
+        trayMenu.Items.Add(new ToolStripMenuItem("Configure Settings…", null, async delegate {
+            ShowManagementWindow();
+            await Run(async delegate { if (Setup()) await Restart(); });
+        }));
+        var restartItem = new ToolStripMenuItem("Restart Runtime", null, async delegate { await Run(Restart); });
+        restartItem.Enabled = config != null && !busy;
+        trayMenu.Items.Add(restartItem);
+
+        trayMenu.Items.Add(new ToolStripSeparator());
+
+        var autostartItem = new ToolStripMenuItem("Start with Windows") {
+            Checked = Program.IsAutostartEnabled(),
+            CheckOnClick = false
+        };
+        autostartItem.Click += delegate {
+            try { Program.SetAutostart(!Program.IsAutostartEnabled()); }
+            catch (Exception error) { Notice(error.Message); }
+        };
+        trayMenu.Items.Add(autostartItem);
+
+        trayMenu.Items.Add(new ToolStripMenuItem("Open Downloads Page…", null, delegate {
+            try { Process.Start(Program.DownloadsUrl); } catch (Exception error) { Notice(error.Message); }
+        }));
+
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add(new ToolStripMenuItem("Quit OneFiler", null, delegate { Quit(); }));
+    }
+
     void Add(FlowLayoutPanel panel, string text, Func<Task> action) {
         var button = new Button {Text = text, AutoSize = true};
-        button.Click += async delegate { await Run(action); }; panel.Controls.Add(button);
+        button.Click += async delegate { await Run(action); };
+        panel.Controls.Add(button);
     }
+
     async Task Run(Func<Task> action) {
         if (busy) return;
         busy = true;
         try { await action(); } catch (Exception error) { Notice(error.Message); }
         finally { busy = false; }
     }
+
     void Notice(string message) {
         if (InvokeRequired) { BeginInvoke(new Action<string>(Notice), message); return; }
         if (errors.Items.Count >= 100) errors.Items.RemoveAt(0);
         errors.Items.Add(DateTime.Now.ToShortTimeString() + "  " + message.Replace('\n', ' '));
-        status.Text = runtime != null && runtime.Running ? "Running · error reported" : "Stopped";
-        tray.ShowBalloonTip(8000, "Filer", message, ToolTipIcon.Error);
+        UpdateStatus(runtime != null && runtime.Running ? "Running · error reported" : "Stopped");
+        tray.ShowBalloonTip(8000, "OneFiler", message, ToolTipIcon.Error);
     }
+
     bool Setup() {
-        using (var form = new Form {Text = "Filer settings", Width = 540, Height = 360, FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent, MaximizeBox = false, MinimizeBox = false}) {
+        using (var form = new Form {Text = "OneFiler settings", Icon = Icon, Width = 560, Height = 405, FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen, MaximizeBox = false, MinimizeBox = false}) {
             var defaults = config ?? new Dictionary<string, object> {
                 {"name", Environment.MachineName}, {"email", ""}, {"secret", ""},
-                {"directory", Path.Combine(profile, "storage")}, {"mountPoint", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Filer")},
-                {"commServerUrl", "wss://comm10.dev.refinio.one"}, {"inviteUrlPrefix", "https://refinio.one/invite"}};
-            var keys = new [] {"email", "secret", "name", "mountPoint", "commServerUrl", "inviteUrlPrefix"};
-            var labels = new [] {"ONE email", "Password (blank keeps saved)", "Instance name", "Files folder", "Communication server", "Invitation URL prefix"};
+                {"directory", Path.Combine(profile, "storage")}, {"mountPoint", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "OneFiler")},
+                {"commServerUrl", "wss://comm10.dev.refinio.one"}, {"inviteUrlPrefix", "https://refinio.one/invite"}, {"glueApiBase", ""}};
+            var keys = new [] {"email", "secret", "name", "mountPoint", "commServerUrl", "inviteUrlPrefix", "glueApiBase"};
+            var labels = new [] {"ONE email", "Password (blank keeps saved)", "Instance name", "Files folder", "Communication server", "Invitation URL prefix", "glue.one API (optional)"};
             var fields = new List<TextBox>();
             for (int i = 0; i < keys.Length; i++) {
-                form.Controls.Add(new Label {Text = labels[i], Left = 12, Top = 16 + i * 39, Width = 180});
-                var field = new TextBox {Left = 195, Top = 12 + i * 39, Width = 310, Text = keys[i] == "secret" ? "" : Program.Text(defaults, keys[i]), UseSystemPasswordChar = keys[i] == "secret"};
+                form.Controls.Add(new Label {Text = labels[i], Left = 12, Top = 16 + i * 39, Width = 185});
+                var field = new TextBox {Left = 200, Top = 12 + i * 39, Width = 330, Text = keys[i] == "secret" ? "" : Program.Text(defaults, keys[i]), UseSystemPasswordChar = keys[i] == "secret"};
                 fields.Add(field); form.Controls.Add(field);
             }
-            var save = new Button {Text = "Save and restart", Left = 330, Top = 265, Width = 175};
+            var save = new Button {Text = "Save and restart", Left = 355, Top = 305, Width = 175};
             save.Click += delegate {
                 try {
                     var next = new Dictionary<string, object>(defaults);
@@ -258,32 +629,98 @@ sealed class Desktop : Form {
                 } catch (Exception error) { MessageBox.Show(form, error.Message, "Settings", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             };
             form.Controls.Add(save); form.AcceptButton = save;
-            return form.ShowDialog(this) == DialogResult.OK;
+            return form.ShowDialog(Visible ? this : null) == DialogResult.OK;
         }
     }
-    async Task Restart() {
-        if (runtime != null) { status.Text = "Stopping..."; await runtime.Stop(); runtime.Dispose(); }
-        devices.Items.Clear();
-        Program.Validate(config, profile);
-        runtime = new Runtime(); runtime.Notice += Notice; status.Text = "Starting...";
-        await runtime.Start(config); status.Text = "Running"; await RefreshDevices();
+
+    async Task PairDevice() {
+        if (pairing) return;
+        if (runtime == null || !runtime.Running || config == null) throw new Exception("Start OneFiler before pairing.");
+        string url = null;
+        using (var form = new Form {Text = "Pair with Another Device", Icon = Icon, Width = 520, Height = 190, FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen, MaximizeBox = false, MinimizeBox = false}) {
+            form.Controls.Add(new Label {
+                Text = "Paste the invitation link from Cube or another ONE device. Device enrollment requires matching identity email.",
+                Left = 14, Top = 12, Width = 478, Height = 36
+            });
+            var field = new TextBox {Left = 14, Top = 54, Width = 476};
+            var pairButton = new Button {Text = "Pair", Left = 320, Top = 96, Width = 80, DialogResult = DialogResult.OK};
+            var cancelButton = new Button {Text = "Cancel", Left = 410, Top = 96, Width = 80, DialogResult = DialogResult.Cancel};
+            form.Controls.Add(field); form.Controls.Add(pairButton); form.Controls.Add(cancelButton);
+            form.AcceptButton = pairButton; form.CancelButton = cancelButton;
+            if (form.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
+            url = field.Text;
+        }
+
+        PairingEnvelope envelope = PairingEnvelope.Parse(url);
+        if (envelope.IsDeviceEnrollment) {
+            if (!String.IsNullOrEmpty(envelope.Email)) {
+                string expected = envelope.Email.Trim().ToLowerInvariant();
+                string actual = Program.Text(config, "email").Trim().ToLowerInvariant();
+                if (expected != actual) {
+                    throw new Exception("This invitation enrolls a device for " + envelope.Email + ". This instance uses " + Program.Text(config, "email") + ".");
+                }
+            }
+            var confirm = MessageBox.Show(
+                "This invitation enrolls this device under " + (!String.IsNullOrEmpty(envelope.Email) ? envelope.Email : "another identity") + ". Continue?",
+                "Enroll Device",
+                MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Question
+            );
+            if (confirm != DialogResult.OK) return;
+        }
+
+        pairing = true;
+        UpdateStatus("Pairing...");
+        try {
+            if (envelope.IsDeviceEnrollment) {
+                await runtime.Call("pairing:acceptDeviceEnrollment", new {
+                    invitation = envelope.Invitation,
+                    expectedOwnerPersonId = envelope.EnrollmentOwner
+                });
+            } else {
+                await runtime.Call("pairing:connectUsingInvitation", new {
+                    invitation = envelope.Invitation
+                });
+            }
+            UpdateStatus("Running");
+            await RefreshDevices();
+            tray.ShowBalloonTip(5000, "OneFiler", "Device paired. Synchronization continues while OneFiler is running.", ToolTipIcon.Info);
+        } finally {
+            pairing = false;
+            if (runtime != null && runtime.Running) UpdateStatus("Running");
+        }
     }
+
+    async Task Restart() {
+        if (runtime != null) { UpdateStatus("Stopping..."); await runtime.Stop(); runtime.Dispose(); }
+        devices.Items.Clear();
+        cachedDevices.Clear();
+        Program.Validate(config, profile);
+        runtime = new Runtime(); runtime.Notice += Notice; UpdateStatus("Starting...");
+        await runtime.Start(config); UpdateStatus("Running"); await RefreshDevices();
+    }
+
     async Task RefreshDevices() {
         var list = (IList)await runtime.Call("devices:listDevices", new {});
         devices.Items.Clear();
+        cachedDevices.Clear();
         foreach (Dictionary<string, object> item in list) {
+            cachedDevices.Add(item);
             bool current = Convert.ToBoolean(item["isCurrentDevice"]);
             var row = new ListViewItem(Program.Text(item, "name") + (current ? " (this device)" : "")) {Tag = item};
             row.SubItems.Add(Program.Text(item, "platform")); row.SubItems.Add(current ? "Local" : Program.Text(item, "connectionState")); devices.Items.Add(row);
         }
     }
+
     Dictionary<string, object> Selected() {
         if (devices.SelectedItems.Count != 1) throw new Exception("Select a device first.");
         return (Dictionary<string, object>)devices.SelectedItems[0].Tag;
     }
+
     async Task RenameDevice() {
         var item = Selected();
-        using (var form = new Form {Text = "Rename device", Width = 420, Height = 145, StartPosition = FormStartPosition.CenterParent}) {
+        using (var form = new Form {Text = "Rename device", Icon = Icon, Width = 420, Height = 145, StartPosition = FormStartPosition.CenterParent}) {
             var name = new TextBox {Left = 12, Top = 12, Width = 380, Text = Program.Text(item, "name"), MaxLength = 120};
             var save = new Button {Text = "Rename", Left = 290, Top = 50, DialogResult = DialogResult.OK};
             form.Controls.Add(name); form.Controls.Add(save); form.AcceptButton = save;
@@ -291,17 +728,25 @@ sealed class Desktop : Form {
             await runtime.Call("devices:renameDevice", new {deviceId = item["deviceId"], displayName = name.Text}); await RefreshDevices();
         }
     }
+
     async Task ForgetDevice() {
         var item = Selected();
         if (Convert.ToBoolean(item["isCurrentDevice"])) throw new Exception("The current device cannot be forgotten.");
         if (MessageBox.Show(this, "Forget this device from your inventory? This does not revoke access or erase its data.", "Forget device", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         await runtime.Call("devices:removeDevice", new {deviceId = item["deviceId"]}); await RefreshDevices();
     }
-    void OpenFolder() { if (config == null) throw new Exception("Configure Filer first."); Process.Start("explorer.exe", "\"" + Program.Text(config, "mountPoint") + "\""); }
+
+    void OpenFolder(string subfolder) {
+        if (config == null) throw new Exception("Configure OneFiler first.");
+        string target = Program.Text(config, "mountPoint");
+        if (!String.IsNullOrEmpty(subfolder)) target = Path.Combine(target, subfolder);
+        Process.Start("explorer.exe", "\"" + target + "\"");
+    }
+
     async void Quit() {
         if (busy || quitting) return;
         busy = true;
-        try { status.Text = "Stopping..."; if (runtime != null) { await runtime.Stop(); runtime.Dispose(); } quitting = true; Close(); }
+        try { UpdateStatus("Stopping..."); if (runtime != null) { await runtime.Stop(); runtime.Dispose(); } quitting = true; Close(); }
         catch (Exception error) { Notice(error.Message); }
         finally { busy = false; }
     }
