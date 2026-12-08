@@ -47,7 +47,7 @@ import Darwin
         let bundle = Bundle.main
         let root = bundle.resourceURL!.appendingPathComponent("runtime")
         let child = NodeRuntimeProcess(node: bundle.executableURL!.deletingLastPathComponent().appendingPathComponent("node"),
-            entry: root.appendingPathComponent("node_modules/@refinio/api/dist/src/filer/stdio-main.js"),
+            entry: root.appendingPathComponent("node_modules/@refinio/filer.runtime/dist/filer/stdio-main.js"),
             preload: root.appendingPathComponent("console-to-stderr.cjs"))
         defer { child.stop() }
         try await child.start(configuration: ["directory": directory.path, "email": "sandbox-test@filer.local",
@@ -76,7 +76,7 @@ import Darwin
             const jpeg = new Uint8Array(await createSipsFotosThumbnail(image.buffer.slice(image.byteOffset, image.byteOffset + image.byteLength), 'image/png'));
             if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) throw new Error('Signed Node system sips check did not produce JPEG');
             console.log('PASS: sandboxed signed Node system sips thumbnail');
-            """, runtime.appendingPathComponent("node_modules/@refinio/api/dist/src/filer/FotosThumbnail.js").path]
+            """, runtime.appendingPathComponent("node_modules/@refinio/filer.runtime/dist/filer/FotosThumbnail.js").path]
         process.environment = ["HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory(), "NODE_ENV": "production"]
         try process.run()
         process.waitUntilExit()

@@ -14,7 +14,7 @@ const filerEntry = new URL('./filer-worker.mjs', import.meta.url);
 const producerEntry = new URL('./workers/health-worker.mjs', import.meta.url);
 const one = getOneWorkspaceDir(fileURLToPath(new URL('.', import.meta.url)));
 const {styleNativeHtml} = await import(pathToFileURL(join(one,
-  'packages/refinio.api/dist/src/filer/NativeHtmlDocument.js')).href);
+  'packages/filer.runtime/dist/filer/NativeHtmlDocument.js')).href);
 
 /** Emit compact proof of each completed production transition. */
 function trace(event, fields = {}) {

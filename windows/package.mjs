@@ -31,9 +31,10 @@ for (const entry of Object.values(bundle.metafile.outputs).flatMap(entry => entr
 await mkdir(path.join(output, 'build/Release'), {recursive: true});
 await copyFile(path.join(repository, 'one.projfs/build/Release/ifsprojfs.node'), path.join(output, 'build/Release/ifsprojfs.node'));
 await copyFile(binary, path.join(output, 'node.exe'));
+const filerDist = path.resolve(repository, '../one/packages/filer.runtime/dist/filer');
 const apiFilerDist = path.resolve(repository, '../one/packages/refinio.api/dist/src/filer');
 for (const name of ['health-theme.css', 'NativeHtmlDocument.js']) {
-  await copyFile(path.join(apiFilerDist, name), path.join(output, name));
+  await copyFile(path.join(filerDist, name), path.join(output, name));
 }
 await mkdir(path.join(output, 'fonts'), {recursive: true});
 await copyFile(path.join(apiFilerDist, 'fonts/Inter-Variable.ttf'), path.join(output, 'fonts/Inter-Variable.ttf'));

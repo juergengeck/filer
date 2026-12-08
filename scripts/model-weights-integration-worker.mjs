@@ -1,5 +1,5 @@
 import '@refinio/one.core/lib/system/load-nodejs.js';
-import {FilerRuntime, FileProviderOperations} from '@refinio/api/filer';
+import {FilerRuntime, FileProviderOperations} from '@refinio/filer.runtime/filer';
 import {getInstanceOwnerIdHash} from '@refinio/one.core/lib/instance.js';
 import {storeArrayBufferAsBlob} from '@refinio/one.core/lib/storage-blob.js';
 import {getObject} from '@refinio/one.core/lib/storage-unversioned-objects.js';

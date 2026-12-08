@@ -1,5 +1,5 @@
 import '@refinio/one.core/lib/system/load-nodejs.js';
-import {createFileProviderOperations, FILER_SETTINGS_MOUNT, FilerRuntime} from '@refinio/api/filer';
+import {createFileProviderOperations, FILER_SETTINGS_MOUNT, FilerRuntime} from '@refinio/filer.runtime/filer';
 import {isChumRootDeclined} from '@refinio/one.core/lib/chum-base.js';
 import {getInstanceIdHash, getInstanceOwnerIdHash} from '@refinio/one.core/lib/instance.js';
 import {getChumSyncDiagnostics, getChumSyncRootMetrics} from '@refinio/one.core/lib/chum-sync.js';

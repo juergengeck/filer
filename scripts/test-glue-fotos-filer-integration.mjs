@@ -528,7 +528,7 @@ async function runNativeTests(nodeBinary, commServerUrl) {
       FILER_QA_CONFIGURATION: configurationPath,
       FILER_QA_COMM_SERVER: commServerUrl,
       ONE_FILER_TEST_NODE: path.join(runtimeBundle, 'node'),
-      ONE_FILER_TEST_ENTRY: path.join(runtimeBundle, 'runtime/node_modules/@refinio/api/dist/src/filer/stdio-main.js'),
+      ONE_FILER_TEST_ENTRY: path.join(runtimeBundle, 'runtime/node_modules/@refinio/filer.runtime/dist/filer/stdio-main.js'),
       ONE_FILER_TEST_PRELOAD: path.join(runtimeBundle, 'runtime/console-to-stderr.cjs'),
     },
     logPath: path.join(evidenceDirectory, 'native-tests.log'),
