@@ -9,7 +9,7 @@ const metadata = await stat(configurationPath);
 if ((metadata.mode & 0o077) !== 0) throw new Error('Runtime configuration must be private (mode 0600)');
 const configuration = JSON.parse(await readFile(configurationPath, 'utf8'));
 const child = spawn(process.execPath, ['--require', path.join(runtimeDirectory, 'console-to-stderr.cjs'),
-  path.join(runtimeDirectory, 'node_modules/@refinio/api/dist/src/filer/stdio-main.js')], {
+  path.join(runtimeDirectory, 'node_modules/@refinio/filer.runtime/dist/filer/stdio-main.js')], {
   stdio: ['pipe', 'pipe', 'inherit']
 });
 child.stdin.write(JSON.stringify(configuration) + '\n');

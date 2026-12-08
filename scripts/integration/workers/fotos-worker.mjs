@@ -1,5 +1,5 @@
 import '@refinio/one.core/lib/system/load-nodejs.js';
-import {FilerRuntime} from '@refinio/api/filer';
+import {FilerRuntime} from '@refinio/filer.runtime/filer';
 import {FotosFileSystem, getOwnedFotosManifestId, readFotosOriginal} from '@refinio/fotos.core/filesystem';
 import {getInstanceIdHash, getInstanceOwnerIdHash} from '@refinio/one.core/lib/instance.js';
 import {getObject} from '@refinio/one.core/lib/storage-unversioned-objects.js';

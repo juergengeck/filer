@@ -1,5 +1,5 @@
 import '@refinio/one.core/lib/system/load-nodejs.js';
-import {FilerRuntime, FileProviderOperations} from '@refinio/api/filer';
+import {FilerRuntime, FileProviderOperations} from '@refinio/filer.runtime/filer';
 import {getInstanceOwnerIdHash} from '@refinio/one.core/lib/instance.js';
 import {storeVersionedObject, getObjectByIdHash} from '@refinio/one.core/lib/storage-versioned-objects.js';
 import {getObject} from '@refinio/one.core/lib/storage-unversioned-objects.js';
@@ -39,7 +39,7 @@ for (const [field, method] of [['multiUser', 'loginOrRegister'], ['leuteModel', 
 const fs = await runtime.init();
 let nativeMount;
 if (config.mountPoint) {
-  const {NativeFilerMount} = await import('../../one/packages/refinio.api/dist/src/filer/NativeFilerMount.js');
+  const {NativeFilerMount} = await import('../../one/packages/filer.runtime/dist/filer/NativeFilerMount.js');
   const {IFSProjFSProvider} = await import('../one.projfs/IFSProjFSProvider.js');
   nativeMount = new NativeFilerMount(runtime, fs, options => new IFSProjFSProvider(options),
     error => { console.error(error); process.exitCode = 1; });

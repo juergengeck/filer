@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {basename} from 'node:path';
-import {FileProviderRpc, FilerRuntime} from '@refinio/api/filer';
+import {FileProviderRpc, FilerRuntime} from '@refinio/filer.runtime/filer';
 import {RestServer} from '@refinio/api/servers';
 import {OperationRegistry} from '@refinio/api/registry';
 import {FotosFileSystem, FotosRecipes} from '@refinio/fotos.core/filesystem';

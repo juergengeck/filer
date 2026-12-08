@@ -16,7 +16,7 @@ if (architectures.join(' ') !== 'arm64 x86_64') throw new Error(`Bundle a univer
 const version = execFileSync(binary, ['--version'], {encoding: 'utf8'}).trim();
 if (!/^v(22|24)\./.test(version)) throw new Error('Bundle a maintained Node.js 22 or 24 LTS release');
 await access(path.join(filerRuntime, 'dist/stdio-main.js'));
-await access(path.join(api, 'dist/src/filer/stdio-main.js'));
+await access(path.join(filerRuntime, 'dist/filer/stdio-main.js'));
 await rm(output, {recursive: true, force: true});
 await mkdir(path.join(output, 'runtime/node_modules'), {recursive: true});
 await copyFile(binary, path.join(output, 'node'));
