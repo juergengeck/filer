@@ -36,9 +36,9 @@ function traceDuration(start, end) { return end.elapsedMs - start.elapsedMs; }
 function trace(name, evidence) { console.log(`TRACE ${name} ${JSON.stringify(evidence)}`); }
 
 /** Wait on an owning process event, with a deadline solely to fail a stuck test. */
-function waitMessage(child, predicate) {
+function waitMessage(child, predicate, description = predicate.toString()) {
   const pending = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error('Files/collections integration event deadline exceeded')), 90000);
+    const timer = setTimeout(() => finish(new Error(`Files/collections integration event deadline exceeded: ${description}`)), 90000);
     function finish(error, value) {
       clearTimeout(timer); child.off('message', receive); child.off('exit', exited);
       error ? reject(error) : resolve(value);
@@ -80,7 +80,7 @@ async function startWorker(name, commServerUrl, previous) {
   const worker = {child, logPath, log, config, stopped: false,
     async command(method, params = {}) {
       const id = ++requestId;
-      const response = waitMessage(child, message => message.id === id);
+      const response = waitMessage(child, message => message.id === id, `${name}.${method} response ${id}`);
       child.send({id, method, params});
       const result = await response;
       if (result.error) throw new Error(result.error);
@@ -109,7 +109,7 @@ async function headlessRpc(worker, method, params) {
 /** Send one JSON-RPC call to the named worker transport and unwrap its result. */
 async function rpcThrough(worker, transport, method, params) {
   const result = await worker.command(transport, {method, params});
-  if (result.error) throw new Error(result.error.message);
+  if (result.error) throw Object.assign(new Error(result.error.message), {code: result.error.code});
   return result.result;
 }
 
@@ -144,8 +144,8 @@ try {
   assert.deepEqual((await rpc(recipient, 'readDir', {path: '/Files/Folder'})).children, ['a.txt', 'b.txt']);
   assert.equal((await rpc(recipient, 'stat', {path: '/Files'})).canAddChildren, true);
   // Auto mode exposes the owned library before pairing. This instance starts empty.
-  assert.deepEqual((await rpc(recipient, 'readDir', {path: '/Fotos'})).children, []);
-  assert.equal((await rpc(recipient, 'stat', {path: '/Fotos'})).canAddChildren, true);
+  assert.deepEqual((await rpc(recipient, 'readDir', {path: '/Bilder'})).children, []);
+  assert.equal((await rpc(recipient, 'stat', {path: '/Bilder'})).canAddChildren, true);
 
   console.log('2. ONE pairing delivers a signed collection, separate from the sender library');
   const fixture = path.resolve(root, '../fotos/fotos.browser/browser-ui/src/lib/__fixtures__/photos/rose-detail.png');
@@ -154,10 +154,13 @@ try {
   const paired = waitMessage(recipient.child, message => message.event === 'paired');
   await recipient.command('pair', {invitation: await source.command('invite')});
   await paired;
-  console.log('2a. Contact HTML grants an individual object and removal revokes the relationship');
+  console.log('2a. Native contact vCard grants an individual object and removal revokes the relationship');
   const contactNames = (await rpc(recipient, 'readDir', {path: '/contacts'})).children;
   assert.equal(contactNames.length, 1);
-  const contactHtml = (await rpc(recipient, 'readFile', {path: `/contacts/${contactNames[0]}/index.html`})).content;
+  const contactDirectory = `/contacts/${contactNames[0]}`;
+  const contactCards = (await rpc(recipient, 'readDir', {path: contactDirectory})).children.filter(name => name.endsWith('.vcf'));
+  assert.equal(contactCards.length, 1, 'Native contacts expose exactly one portable vCard');
+  const contactVcard = (await rpc(recipient, 'readFile', {path: `${contactDirectory}/${contactCards[0]}`})).content;
   const objectPath = '/objects/document.bin';
   assert.equal((await headlessRpc(recipient, 'stat', {path: objectPath})).mode & 0o170000, 0o40000);
   const grantStarted = tracePoint();
@@ -168,7 +171,7 @@ try {
     .then(message => ({message, observed: tracePoint()}));
   const objectReceived = waitMessage(source.child, message => message.event === 'FilerObjectRoot')
     .then(message => ({message, observed: tracePoint()}));
-  const imported = await headlessRpc(recipient, 'writeFile', {path: `${objectPath}/Shared with/index.html`, content: contactHtml});
+  const imported = await headlessRpc(recipient, 'writeFile', {path: `${objectPath}/Shared with/${contactCards[0]}`, content: contactVcard});
   const grantReturned = tracePoint();
   assert.equal(imported.path, `${objectPath}/Shared with/${contactNames[0]}`);
   const sharedObject = await objectReceived;
@@ -190,7 +193,7 @@ try {
   assert.equal(journalEntries.length, 1);
   const journalRecord = JSON.parse(Buffer.from((await rpc(source, 'readFile', {
     path: `${journalPath}/${journalEntries[0]}`})).content, 'base64').toString('utf8'));
-  await assert.rejects(rpc(source, 'unlink', {path: `${journalPath}/${journalEntries[0]}`}), /read-only/);
+  await assert.rejects(rpc(source, 'unlink', {path: `${journalPath}/${journalEntries[0]}`}), {code: -30});
   assert.deepEqual(receivedFiles.children, []);
   assert.deepEqual(receivedObjects.children, ['document.bin']);
   assert.equal(projectedRead.ok, true);
@@ -260,43 +263,71 @@ try {
       recipients: storedRevocation.message.recipients},
     effectiveAccessCheck: {started: accessCheckStarted, completed: accessCheckCompleted,
       roundTripMs: traceDuration(accessCheckStarted, accessCheckCompleted), ...accessAfterRevoke},
-    retainedCopyGuarantee: 'Previously received immutable objects remain in receiver storage; future root versions are no longer id-accessible'});
-  await headlessRpc(recipient, 'writeFile', {path: `${objectPath}/People in photo/index.html`, content: contactHtml});
+    retainedCopyGuarantee: 'A revoked identity seed exports no roots; previously received immutable objects remain in receiver storage'});
+  await headlessRpc(recipient, 'writeFile', {path: `${objectPath}/People in photo/${contactCards[0]}`, content: contactVcard});
   assert.deepEqual((await headlessRpc(recipient, 'readDir', {path: `${objectPath}/Shared with`})).children, []);
   assert.deepEqual((await headlessRpc(recipient, 'readDir', {path: `${objectPath}/People in photo`})).children, contactNames);
-  const received = waitMessage(recipient.child, message => message.event === 'FotosShareCertificateChain');
-  const receivedManifest = waitMessage(recipient.child, message => message.event === 'FotosShareManifest');
-  await source.command('share', {person: recipient.ready.person, collection: 'Summer', entries});
-  await Promise.all([received, receivedManifest]);
-  const folders = (await rpc(recipient, 'readDir', {path: '/Fotos'})).children;
+  const receivedManifest = waitMessage(recipient.child, message => message.event === 'FotosShareManifest' && message.scopeId === 'Summer');
+  const receivedIndex = waitMessage(recipient.child, message => message.event === 'FotosShareIndex' &&
+    message.issuer === source.ready.person && message.subject === recipient.ready.person);
+  const publication = await source.command('share', {person: recipient.ready.person, collection: 'Summer', entries});
+  trace('fotos-share-publication', publication);
+  const [, index] = await Promise.all([receivedManifest, receivedIndex]);
+  assert.equal(index.idHash, publication.transitions[0].indexIdHash);
+  assert.ok(index.chains.some(chain => chain.hash === publication.transitions[0].chainHash && chain.status === 'active'));
+  const activeScopes = await recipient.command('fotosShareEvidence');
+  assert.ok(activeScopes.some(scope => scope.scope.id === 'Summer' && scope.verified &&
+    scope.status === 'active' && scope.entryCount === 1));
+  const wrongSubjectScopes = await recipient.command('fotosShareEvidence', {subject: source.ready.person});
+  assert.deepEqual(wrongSubjectScopes, [], 'An issuer-addressed projection cannot use a different subject’s share index');
+  const manifestAccessBefore = await source.command('idAccessEvidence', {
+    idHash: publication.manifestIdHash, person: recipient.ready.person});
+  assert.equal(manifestAccessBefore.idGranted, true);
+  assert.ok(manifestAccessBefore.idRootCount > 0);
+  trace('fotos-authorized-receipt', {index, scopes: activeScopes, wrongSubjectScopes, manifestAccessBefore});
+  const folders = (await rpc(recipient, 'readDir', {path: '/Bilder'})).children;
   assert.equal(folders.length, 1);
-  assert.ok(folders[0].startsWith('Summer '));
-  const collection = `/Fotos/${folders[0]}`;
-  const photoPath = `${collection}/rose.png`;
+  assert.ok(folders[0].startsWith('Summer ('), 'Shared collection retains scope and issuer attribution');
+  const collection = `/Bilder/${folders[0]}`;
+  const entryFolder = `${collection}/entries/rose.png`;
+  const photoPath = `${entryFolder}/rose.png`;
+  assert.ok((await rpc(recipient, 'readDir', {path: collection})).children.includes('entries'));
+  assert.ok((await rpc(recipient, 'readDir', {path: entryFolder})).children.includes('one'));
+  assert.ok((await rpc(recipient, 'readDir', {path: entryFolder})).children.includes('rose.png'));
   await rpc(recipient, 'readDir', {path: collection});
   assert.deepEqual(Buffer.from((await rpc(recipient, 'readFile', {path: photoPath})).content, 'base64'), photo);
   if (native) {
     await recipient.command('nativeSettled');
     assert.deepEqual(await readFile(path.join(recipient.config.mountPoint, photoPath)), photo);
   }
-  await assert.rejects(rpc(recipient, 'writeFile', {path: `${collection}/import.png`, content: photo.toString('base64')}), /read-only/);
-  const galleryReceived = waitMessage(recipient.child, message => message.event === 'FotosShareCertificateChain');
+  await assert.rejects(rpc(recipient, 'writeFile', {path: `${collection}/import.png`, content: photo.toString('base64')}), {code: -30});
+  const galleryIndexReceived = waitMessage(recipient.child, message => message.event === 'FotosShareIndex' &&
+    message.chains.some(chain => chain.scopeKind === 'gallery' && chain.scopeId === 'Entire library'));
+  const galleryManifestReceived = waitMessage(recipient.child, message => message.event === 'FotosShareManifest' &&
+    message.scopeKind === 'gallery' && message.scopeId === 'Entire library');
   await source.command('share', {person: recipient.ready.person, collection: 'Entire library', kind: 'gallery', entries});
-  await galleryReceived;
-  assert.deepEqual((await rpc(recipient, 'readDir', {path: '/Fotos'})).children, folders);
+  await Promise.all([galleryIndexReceived, galleryManifestReceived]);
+  assert.deepEqual((await rpc(recipient, 'readDir', {path: '/Bilder'})).children, folders);
 
   console.log('3. Live collection membership, offline restart, and revocation');
-  const removed = waitMessage(recipient.child, message => message.event === 'FotosShareManifest');
+  const removed = waitMessage(recipient.child, message => message.event === 'FotosShareManifest' &&
+    message.scopeId === 'Summer' && message.entries.length === 0);
   await source.command('share', {person: recipient.ready.person, collection: 'Summer', entries: []});
   await removed;
-  assert.deepEqual((await rpc(recipient, 'readDir', {path: collection})).children, []);
-  await assert.rejects(rpc(recipient, 'readFile', {path: photoPath}), /does not exist/);
+  const emptyScopes = await recipient.command('fotosShareEvidence');
+  assert.ok(emptyScopes.some(scope => scope.scope.id === 'Summer' && scope.status === 'active' &&
+    scope.verified && scope.entryCount === 0));
+  trace('fotos-membership-removed', emptyScopes);
+  assert.deepEqual((await rpc(recipient, 'readDir', {path: '/Bilder'})).children, []);
+  await assert.rejects(rpc(recipient, 'readDir', {path: collection}), {code: -2});
+  await assert.rejects(rpc(recipient, 'readFile', {path: photoPath}), {code: -2});
   if (native) {
     await recipient.command('nativeSettled');
-    assert.deepEqual(await readdir(path.join(recipient.config.mountPoint, collection)), []);
+    await assert.rejects(readdir(path.join(recipient.config.mountPoint, collection)), {code: 'ENOENT'});
     await assert.rejects(readFile(path.join(recipient.config.mountPoint, photoPath)), {code: 'ENOENT'});
   }
-  const restored = waitMessage(recipient.child, message => message.event === 'FotosShareManifest');
+  const restored = waitMessage(recipient.child, message => message.event === 'FotosShareManifest' &&
+    message.scopeId === 'Summer' && message.entries.length === entries.length);
   await source.command('share', {person: recipient.ready.person, collection: 'Summer', entries});
   await restored;
   console.log('Collection membership updates passed; restarting recipient');
@@ -311,14 +342,28 @@ try {
   const reconnected = waitMessage(reopened.child, message => message.event === 'paired');
   await reopened.command('pair', {invitation: await source.command('invite')});
   await reconnected;
-  const revoked = waitMessage(reopened.child, message => message.event === 'FotosShareCertificateChain' && message.status === 'revoked' && message.collection === 'Summer');
-  await source.command('revoke', {person: reopened.ready.person, collection: 'Summer'});
-  await revoked;
-  assert.deepEqual((await rpc(reopened, 'readDir', {path: '/Fotos'})).children, []);
-  await assert.rejects(rpc(reopened, 'readFile', {path: photoPath}), /does not exist/);
+  const revokedIndex = waitMessage(reopened.child, message => message.event === 'FotosShareIndex' &&
+    message.chains.some(chain => chain.status === 'revoked' && chain.scopeId === 'Summer'));
+  const revocation = await source.command('revoke', {person: reopened.ready.person, collection: 'Summer'});
+  const receivedRevocation = await revokedIndex;
+  assert.ok(receivedRevocation.chains.some(chain => chain.hash === revocation.transitions[0].chainHash));
+  const revokedScopes = await reopened.command('fotosShareEvidence');
+  assert.ok(revokedScopes.some(scope => scope.scope.id === 'Summer' && scope.status === 'revoked' &&
+    scope.verified && scope.entryCount === 0 && scope.revokedAt && scope.revocationReason));
+  const manifestAccessAfter = await source.command('idAccessEvidence', {
+    idHash: publication.manifestIdHash, person: reopened.ready.person});
+  const retainedIndexAccess = await source.command('idAccessEvidence', {
+    idHash: receivedRevocation.idHash, person: reopened.ready.person});
+  assert.equal(manifestAccessAfter.idGranted, false);
+  assert.equal(manifestAccessAfter.idRootCount, 0);
+  assert.equal(retainedIndexAccess.idGranted, true);
+  trace('fotos-revocation', {index: receivedRevocation, scopes: revokedScopes,
+    manifestAccessAfter, retainedIndexAccess});
+  assert.deepEqual((await rpc(reopened, 'readDir', {path: '/Bilder'})).children, []);
+  await assert.rejects(rpc(reopened, 'readFile', {path: photoPath}), {code: -2});
   if (native) {
     await reopened.command('nativeSettled');
-    assert.deepEqual(await readdir(path.join(reopened.config.mountPoint, 'Fotos')), []);
+    assert.deepEqual(await readdir(path.join(reopened.config.mountPoint, 'Bilder')), []);
     await assert.rejects(readFile(path.join(reopened.config.mountPoint, photoPath)), {code: 'ENOENT'});
   }
   console.log('Generic received object remains projected after recipient restart');
@@ -328,7 +373,7 @@ try {
   assert.deepEqual(Buffer.from((await headlessRpc(sourceReopened, 'readFile', {path: `${objectPath}/document.bin`})).content, 'base64'), bytes);
   assert.equal((await sourceReopened.command('receivedObjectRecords')).length, 1);
   assert.deepEqual((await rpc(sourceReopened, 'readDir', {path: journalPath})).children, journalEntries);
-  console.log('PASS: Files imports; projected received generic objects; contact HTML object sharing and revocation; independent persisted photo associations; signed collection sharing, updates, and restart');
+  console.log('PASS: Files imports; projected received generic objects; native contact vCard object sharing and revocation; independent persisted photo associations; signed collection sharing, updates, and restart');
 } catch (error) {
   for (const worker of workers) console.error(`${worker.logPath}\n${(await readFile(worker.logPath, 'utf8')).slice(-12000)}`);
   throw error;

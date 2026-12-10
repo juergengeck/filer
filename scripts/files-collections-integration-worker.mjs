@@ -8,12 +8,13 @@ import {createAccess} from '@refinio/one.core/lib/access.js';
 import {getAccessibleRootsForSeed, isAccessibleBy, isIdAccessibleBy, isIdGrantedBy} from '@refinio/one.core/lib/accessManager.js';
 import {SET_ACCESS_MODE} from '@refinio/one.core/lib/storage-base-common.js';
 import {calculateIdHashOfObj} from '@refinio/one.core/lib/util/object.js';
-import {determineChildrenFromHash} from '@refinio/one.core/lib/util/determine-children.js';
 import {sign} from '../../one/packages/one.models/lib/misc/Signature.js';
 import {objectEvents} from '../../one/packages/one.models/lib/misc/ObjectEventDispatcher.js';
 import {FotosFileSystem} from '@refinio/fotos.core/filesystem';
-import {createFotosShareManifest, createActiveFotosShareCertificate, createRevokedFotosShareCertificate,
-  createFotosShareCertificateChain, buildFotosShareCertificateChainId, buildFotosShareManifestId} from '@refinio/fotos.core';
+import {buildFotosShareManifestId} from '@refinio/fotos.core';
+import {commitFotosShareScope, createFotosSharePublicationDeps,
+  grantFotosShareScopeToPerson} from '@refinio/fotos.core/share-publication';
+import {projectReceivedFotosShares} from '@refinio/fotos.core/received-shares';
 import {FilesFileSystem, FilesObjectPlan} from '../../one/packages/filer.core/dist/index.js';
 import {CategoryDemandPlan} from '../../one/packages/filer.core/dist/index.js';
 import {matchRuntimeDemandSupply} from '../../one/packages/matching.core/dist/index.js';
@@ -52,6 +53,7 @@ const headlessObjects = await runtime.getHeadlessObjectsEndpoint();
 const headlessRpc = new FileProviderOperations(headlessObjects.getFileSystem(), new Map(), undefined,
   headlessObjects.resolveImportPath.bind(headlessObjects));
 const owner = getInstanceOwnerIdHash();
+const sharePublication = createFotosSharePublicationDeps(async (hash, issuer) => (await sign(hash, issuer)).hash);
 for (const recipe of [RuntimeDemandRecipe, RuntimeSupplyRecipe, AccessCertificateRecipe]) {
   if (!hasRecipe(recipe.name)) addRecipeToRuntime(recipe);
 }
@@ -61,13 +63,21 @@ await originals.init();
 const stop = runtime.onPublishedFilesChanged(containers => process.send({event: 'changed', containers}));
 runtime.getConnectionsModel().pairing.onPairingSuccessCommitted(
   (_initiated, _localPerson, _localInstance, person) => process.send({event: 'paired', person}));
-objectEvents.onNewVersion(async result => {
-  const certificate = await getObject(result.obj.certificate);
-  process.send({event: result.obj.$type$, idHash: result.idHash, hash: result.hash,
-    status: certificate.status, collection: certificate.scopeId});
-}, 'Collection integration evidence', 'FotosShareCertificateChain');
-objectEvents.onNewVersion(result => process.send({event: result.obj.$type$, idHash: result.idHash}),
+objectEvents.onNewVersion(result => process.send({event: result.obj.$type$, idHash: result.idHash,
+  hash: result.hash, issuer: result.obj.issuer, scopeKind: result.obj.scopeKind,
+  scopeId: result.obj.scopeId, entries: [...result.obj.entries]}),
   'Collection integration evidence', 'FotosShareManifest');
+objectEvents.onNewVersion(async result => {
+  const chains = await Promise.all([...result.obj.chains].map(async hash => {
+    const chain = await getObject(hash);
+    const certificate = await getObject(chain.certificate);
+    return {hash, certificate: chain.certificate, signature: chain.signature,
+      scopeKind: chain.scopeKind, scopeId: chain.scopeId, status: certificate.status};
+  }));
+  process.send({event: result.obj.$type$, idHash: result.idHash, hash: result.hash,
+    issuer: result.obj.issuer, subject: result.obj.subject, chains});
+},
+  'Collection index integration evidence', 'FotosShareIndex');
 objectEvents.onNewVersion(result => process.send({event: result.obj.$type$, idHash: result.idHash,
   hash: result.hash, observedAt: new Date().toISOString()}),
   'Object sharing integration evidence', 'FilerObjectRoot');
@@ -139,26 +149,24 @@ process.on('message', async ({id, method, params = {}}) => {
       }
       case 'share': {
         const scope = {kind: params.kind ?? 'collection', id: params.collection};
-        const manifestId = await calculateIdHashOfObj({$type$: 'FotosShareManifest', id: buildFotosShareManifestId(owner, scope)});
-        const chainId = await calculateIdHashOfObj({$type$: 'FotosShareCertificateChain', id: buildFotosShareCertificateChainId(owner, params.person, scope)});
-        await createAccess([{id: manifestId, person: [params.person], mode: SET_ACCESS_MODE.ADD},
-          {id: chainId, person: [params.person], mode: SET_ACCESS_MODE.ADD}]);
-        const children = (await Promise.all(params.entries.map(hash => determineChildrenFromHash(hash)))).flat();
-        const manifest = await storeVersionedObject(createFotosShareManifest({issuer: owner, scope, entries: params.entries, snapshotChildren: children}));
-        const certificate = await storeVersionedObject(createActiveFotosShareCertificate({issuer: owner, subject: params.person, scope}));
-        const signature = await sign(certificate.hash, owner);
-        const chain = await storeVersionedObject(createFotosShareCertificateChain({issuer: owner, subject: params.person,
-          scope, certificate: certificate.hash, signature: signature.hash}));
-        result = {manifest: manifest.idHash, chain: chain.idHash};
+        result = await grantFotosShareScopeToPerson({issuer: owner, scope, recipient: params.person,
+          entryHashes: params.entries}, sharePublication);
         break;
       }
       case 'revoke': {
         const scope = {kind: 'collection', id: params.collection};
-        const certificate = await storeVersionedObject(createRevokedFotosShareCertificate({issuer: owner, subject: params.person,
-          scope, reason: 'Collection sharing stopped'}));
-        const signature = await sign(certificate.hash, owner);
-        result = (await storeVersionedObject(createFotosShareCertificateChain({issuer: owner, subject: params.person,
-          scope, certificate: certificate.hash, signature: signature.hash}))).idHash;
+        const manifestId = await calculateIdHashOfObj({$type$: 'FotosShareManifest', id: buildFotosShareManifestId(owner, scope)});
+        const manifest = await getObjectByIdHash(manifestId);
+        result = await commitFotosShareScope({issuer: owner, scope, previousPersonIds: [params.person],
+          nextPersonIds: [], entryHashes: [...manifest.obj.entries], revocationReason: 'Collection sharing stopped'},
+        sharePublication);
+        break;
+      }
+      case 'fotosShareEvidence': {
+        await runtime.leuteModel.trust.waitForPendingTrustUpdates();
+        const scopes = await projectReceivedFotosShares(params.subject ?? owner,
+          signature => runtime.leuteModel.trust.verifySignatureWithTrustedKeys(signature));
+        result = scopes.map(({entries, ...scope}) => ({...scope, entryCount: entries.length}));
         break;
       }
       case 'filesRoot': {
@@ -218,8 +226,9 @@ process.on('message', async ({id, method, params = {}}) => {
         const [idGranted, idAccessible] = await Promise.all([
           isIdGrantedBy(params.person, params.idHash),
           isIdAccessibleBy(params.person, params.idHash)]);
+        const roots = await getAccessibleRootsForSeed(params.person, {idHash: params.idHash});
         result = {person: params.person, idHash: params.idHash, idGranted, idAccessible,
-          observedAt: new Date().toISOString()};
+          idRootCount: roots.length, observedAt: new Date().toISOString()};
         break;
       }
       case 'objectByIdHash': {
