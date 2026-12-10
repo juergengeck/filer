@@ -21,6 +21,10 @@
       "path": "../../one/packages/filer.expo"
     },
     {
+      "name": "@glueone/auth.core",
+      "path": "../../one/packages/auth.core"
+    },
+    {
       "name": "@glueone/glue.core",
       "path": "../../one/packages/glue.core"
     },

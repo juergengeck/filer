@@ -9,11 +9,18 @@ const readJson = name => JSON.parse(readFileSync(join(root, name), 'utf8'));
 
 test('iOS identity matches the standalone Filer plan', () => {
     const app = readJson('app.json').expo;
+    assert.equal(app.scheme, 'onefiler');
     assert.equal(app.ios.bundleIdentifier, 'one.filer');
     assert.equal(app.ios.appleTeamId, '26W8AC52QS');
     assert.deepEqual(app.ios.infoPlist.NSBonjourServices, ['_one-refinio._udp']);
     assert.equal(app.ios.infoPlist.ITSAppUsesNonExemptEncryption, false);
     assert.deepEqual(app.ios.infoPlist.LSApplicationQueriesSchemes, ['shareddocuments']);
+    assert.ok(
+        Array.isArray(app.extra?.glueAuthorityRootPublicKeys)
+            && app.extra.glueAuthorityRootPublicKeys.length > 0
+            && app.extra.glueAuthorityRootPublicKeys.every(key => /^[a-f0-9]{64}$/.test(key)),
+        'expects pinned Glue authority root public key(s) in expo.extra'
+    );
     const pluginEntry = app.plugins.find(
         entry => (Array.isArray(entry) ? entry[0] : entry) === '@refinio/filer.expo'
     );

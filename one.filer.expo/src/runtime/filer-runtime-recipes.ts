@@ -20,6 +20,11 @@ import {
 } from '@refinio/assembly.core/recipes';
 import {DeviceCoreRecipes, DeviceCoreReverseMaps} from '@refinio/device.core/recipes/index.js';
 import {SettingsRecipes} from '@refinio/settings.core/recipes/index.js';
+import {
+    AllRecipes as TrustCoreRecipes,
+    AllReverseMaps as TrustCoreReverseMaps
+} from '@refinio/trust.core/recipes/index.js';
+import {RuntimeSupplyDemandRecipes} from '@refinio/matching.core';
 import {filerHostRecipes, filerHostReverseMaps} from '@refinio/filer.expo/host';
 
 function mergeReverseMaps(...groups: Iterable<[string, Set<string>]>[]): Map<string, Set<string>> {
@@ -49,6 +54,8 @@ export function getFilerRuntimeRecipes(): unknown[] {
         {name: 'assembly.core', recipes: AssemblyCoreRecipes as unknown[]},
         {name: 'device.core', recipes: DeviceCoreRecipes as unknown[]},
         {name: 'settings.core', recipes: SettingsRecipes as unknown[]},
+        {name: 'trust.core', recipes: TrustCoreRecipes as unknown[]},
+        {name: 'matching.core/runtime', recipes: RuntimeSupplyDemandRecipes as unknown[]},
         {name: 'filer.expo/host', recipes: filerHostRecipes as unknown[]}
     ];
 
@@ -94,6 +101,7 @@ export function getFilerRuntimeReverseMaps(): Map<string, Set<string>> {
     return mergeReverseMaps(
         ReverseMapsStable,
         ReverseMapsExperimental,
+        TrustCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
         DeviceCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
         AssemblyCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
         filerHostReverseMaps as unknown as Iterable<[string, Set<string>]>

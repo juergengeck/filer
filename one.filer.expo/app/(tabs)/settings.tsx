@@ -1,8 +1,9 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {ActivityIndicator, Alert, Pressable, ScrollView, Text, View} from 'react-native';
 import {FILER_FOLDER_IDS, type FilerFolderId, type FilerFolderMode} from '@refinio/filer.core';
 import {useModel} from '../../ios-ui/hooks/ModelContext';
 import {useFolderModes} from '../../ios-ui/hooks/useFilerStatus';
+import {clearGlueSession, forgetGlueSubject} from '../../ios-ui/services/glue-login';
 import {palette} from '../../src/theme';
 
 const MODE_LABELS: FilerFolderMode[] = ['auto', 'visible', 'hidden'];
@@ -19,8 +20,29 @@ export default function SettingsTab() {
     const model = useModel();
     const modes = useFolderModes(model);
     const [busyFolder, setBusyFolder] = useState<FilerFolderId | null>(null);
+    const [loggingOut, setLoggingOut] = useState(false);
     const [resetting, setResetting] = useState(false);
+    const [glueDisplayName, setGlueDisplayName] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        let active = true;
+        void model.settingsPlan
+            ?.getSection({moduleId: 'glue'})
+            .then(({values}) => {
+                if (!active) return;
+                const displayName = typeof values.displayName === 'string' && values.displayName.trim()
+                    ? values.displayName.trim()
+                    : null;
+                setGlueDisplayName(displayName);
+            })
+            .catch(() => {
+                if (active) setGlueDisplayName(null);
+            });
+        return () => {
+            active = false;
+        };
+    }, [model]);
 
     const setMode = async (folder: FilerFolderId, mode: FilerFolderMode) => {
         setBusyFolder(folder);
@@ -34,6 +56,28 @@ export default function SettingsTab() {
         }
     };
 
+    const logout = () => {
+        Alert.alert(
+            'Log out',
+            'Shut down the local ONE runtime and return to the sign-in screen?',
+            [
+                {text: 'Cancel', style: 'cancel'},
+                {
+                    text: 'Log out',
+                    style: 'destructive',
+                    onPress: () => {
+                        setLoggingOut(true);
+                        setError(null);
+                        void clearGlueSession()
+                            .then(() => model.logout())
+                            .catch(err => setError(err instanceof Error ? err.message : String(err)))
+                            .finally(() => setLoggingOut(false));
+                    }
+                }
+            ]
+        );
+    };
+
     const reset = () => {
         Alert.alert(
             'Reset ONE Filer?',
@@ -45,8 +89,14 @@ export default function SettingsTab() {
                     style: 'destructive',
                     onPress: () => {
                         setResetting(true);
-                        void model
-                            .reset()
+                        const ownerId = model.ownerId;
+                        void (async () => {
+                            if (ownerId && /^[a-f0-9]{64}$/.test(ownerId)) {
+                                await forgetGlueSubject(ownerId).catch(() => {});
+                            }
+                            await clearGlueSession().catch(() => {});
+                            await model.reset();
+                        })()
                             .catch(err => setError(err instanceof Error ? err.message : String(err)))
                             .finally(() => setResetting(false));
                     }
@@ -61,6 +111,11 @@ export default function SettingsTab() {
             contentContainerStyle={{padding: 16, gap: 16}}>
             <View style={{gap: 4}}>
                 <Text style={{fontSize: 13, fontWeight: '600', color: palette.textMuted}}>Account</Text>
+                {glueDisplayName ? (
+                    <Text style={{fontSize: 16, fontWeight: '700', color: palette.text}}>
+                        {glueDisplayName}
+                    </Text>
+                ) : null}
                 <Text style={{fontSize: 14, color: palette.text}}>
                     Owner {model.ownerId?.slice(0, 16) ?? '—'}
                 </Text>
@@ -145,8 +200,29 @@ export default function SettingsTab() {
 
             <Pressable
                 accessibilityRole="button"
+                onPress={logout}
+                disabled={loggingOut || resetting}
+                style={{
+                    borderRadius: 16,
+                    backgroundColor: palette.accent,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    minHeight: 52,
+                    opacity: loggingOut || resetting ? 0.6 : 1
+                }}>
+                {loggingOut ? (
+                    <ActivityIndicator color="#ffffff" />
+                ) : (
+                    <Text style={{color: '#ffffff', fontSize: 16, fontWeight: '700'}}>
+                        Log out
+                    </Text>
+                )}
+            </Pressable>
+
+            <Pressable
+                accessibilityRole="button"
                 onPress={reset}
-                disabled={resetting}
+                disabled={resetting || loggingOut}
                 style={{
                     borderRadius: 16,
                     borderWidth: 1,
@@ -154,7 +230,7 @@ export default function SettingsTab() {
                     alignItems: 'center',
                     justifyContent: 'center',
                     minHeight: 52,
-                    opacity: resetting ? 0.6 : 1
+                    opacity: resetting || loggingOut ? 0.6 : 1
                 }}>
                 {resetting ? (
                     <ActivityIndicator color={palette.danger} />
