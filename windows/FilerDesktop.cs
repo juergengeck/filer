@@ -404,7 +404,7 @@ sealed class Desktop : Form {
         Add(actions, "Forget device", ForgetDevice);
         Add(actions, "Restart", Restart);
         actions.Controls.Add(status);
-        devices.Columns.Add("Device", 260); devices.Columns.Add("Platform", 110); devices.Columns.Add("Connection", 160);
+        devices.Columns.Add("Device", 220); devices.Columns.Add("Platform", 90); devices.Columns.Add("OS", 140); devices.Columns.Add("App", 110); devices.Columns.Add("Connection", 130);
         Controls.Add(devices); Controls.Add(errors); Controls.Add(actions);
 
         UpdateTrayIcon();
@@ -562,7 +562,10 @@ sealed class Desktop : Form {
         } else {
             foreach (var item in cachedDevices) {
                 bool current = Convert.ToBoolean(item["isCurrentDevice"]);
-                string label = Program.Text(item, "name") + (current ? " (this device)" : " · " + Program.Text(item, "connectionState"));
+                string osLabel = Program.Text(item, "os");
+                string appLabel = Program.Text(item, "app");
+                string context = !String.IsNullOrEmpty(osLabel) ? " · " + osLabel : (!String.IsNullOrEmpty(appLabel) ? " · " + appLabel : "");
+                string label = Program.Text(item, "name") + context + (current ? " (this device)" : " · " + Program.Text(item, "connectionState"));
                 devicesMenu.DropDownItems.Add(new ToolStripMenuItem(label) {Enabled = false});
             }
         }
@@ -726,7 +729,11 @@ sealed class Desktop : Form {
             cachedDevices.Add(item);
             bool current = Convert.ToBoolean(item["isCurrentDevice"]);
             var row = new ListViewItem(Program.Text(item, "name") + (current ? " (this device)" : "")) {Tag = item};
-            row.SubItems.Add(Program.Text(item, "platform")); row.SubItems.Add(current ? "Local" : Program.Text(item, "connectionState")); devices.Items.Add(row);
+            row.SubItems.Add(Program.Text(item, "platform"));
+            row.SubItems.Add(Program.Text(item, "os"));
+            row.SubItems.Add(Program.Text(item, "app"));
+            row.SubItems.Add(current ? "Local" : Program.Text(item, "connectionState"));
+            devices.Items.Add(row);
         }
     }
 

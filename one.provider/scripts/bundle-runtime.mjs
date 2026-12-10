@@ -34,10 +34,10 @@ const filerRequiredPeers = new Set(['@refinio/fotos.core', '@glueone/glue.core',
 const vgerCoreFilerDeps = new Set([
   '@glueone/glue.core', '@refinio/api', '@refinio/assembly.core',
   '@refinio/chat.core', '@refinio/connection.core', '@refinio/cube.core',
-  '@refinio/device.core', '@refinio/group.core', '@refinio/one.core',
-  '@refinio/one.models', '@refinio/settings.core', '@refinio/settings.devices',
-  '@refinio/sync.core', '@refinio/trust.abac', '@refinio/trust.core',
-  '@refinio/trust.me', 'node-fetch',
+  '@refinio/device.core', '@refinio/group.core', '@refinio/matching.core',
+  '@refinio/one.core', '@refinio/one.models', '@refinio/settings.core',
+  '@refinio/settings.devices', '@refinio/sync.core', '@refinio/trust.abac',
+  '@refinio/trust.core', '@refinio/trust.me', 'node-fetch',
 ]);
 const vgerGlueFilerDeps = new Set([
   '@glueone/glue.core', '@refinio/api', '@refinio/assembly.core',
