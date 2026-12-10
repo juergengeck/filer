@@ -4,16 +4,23 @@ Monorepo for the current Filer workspace and platform-specific filesystem provid
 
 The root workspace consumes and evolves the shared ONE packages in `../one/packages/*`. This is Filer's canonical platform base, including `one.core`, `trie.core`, `chat.core`, and `refinio.api`. `../one-experimental` remains the base for Flexibel only; Filer must not depend on or make shared-platform changes there.
 
-Native Windows development uses ProjFS and the same private runtime as macOS.
-See the [Windows update and validation record](docs/windows-update.md) and
-[build/run instructions](one.projfs/README.md). `pnpm test:windows` runs disposable
-native mounts; the full host additionally requires the canonical Fotos checkout.
-The [native Windows package](windows/README.md) includes the desktop host and
-per-user installer. Linux continues to use FUSE; WSL Windows installation is retired.
+## Platforms
 
-## Filesystem Layout
+| Platform | Entry point | Filesystem owner |
+| --- | --- | --- |
+| Linux | `one.filer` CLI and `fuse-native` | Replicant composes the mounted filesystem. The `one.fuse3` adapter builds separately. |
+| Windows | `FilerDesktop` and ProjFS | The packaged Node host injects the ProjFS provider into `filer.runtime`. |
+| macOS | Finder File Provider and `OneFilerHost` | The extension uses an authenticated app-group socket. The host forwards operations to `filer.runtime` over stdio. |
+| Expo | `one.filer.expo` on iOS and Android | The app publishes accepted shares into a catalog for File Provider or DocumentsProvider. |
+| Browser | `filer.browser` landing page and shared `filer.ui` explorer | The explorer takes a host-supplied `FilerClient`. The standalone app source location is TBD. |
 
-The root exposes content folders dynamically. `Files` is visible by default for BLOB-backed imports, while `Fotos` and `Gesundheit/Flexibel` appear when their verified publications contain content. See [Files and Fotos](docs/files-and-fotos.md) and [Dynamic folder configuration](docs/dynamic-folder-configuration.md).
+The Filer App Book traces each platform and maps file imports, sharing, folder settings and native publication to executable evidence. The package exports the catalog at `./app-book`. [Filer App Book](docs/FILER-APP-BOOK.md)
+
+For Windows development and installation, see the [validation record](docs/windows-update.md), [ProjFS build instructions](one.projfs/README.md) and [desktop installer](windows/README.md). `pnpm test:windows` runs disposable native mounts. The full host requires the canonical Fotos checkout.
+
+## macOS and Windows filesystem layout
+
+The root exposes content folders dynamically. `Files` is visible by default for BLOB-backed imports. `Bilder` opens the owner’s Fotos library and verified incoming collections, including an empty root before pairing. Verified health publications appear under `Gesundheit`. See [Files and Fotos](docs/files-and-fotos.md) and [Dynamic folder configuration](docs/dynamic-folder-configuration.md).
 The `/objects` catchall belongs to the vger.headless API and is deliberately not mounted in the Filer UI.
 
 System folders live under `ONE`:
@@ -22,6 +29,7 @@ System folders live under `ONE`:
 ONE/
 ├── System/
 │   ├── debug/
+│   ├── journal/
 │   ├── models/
 │   ├── objects/
 │   ├── settings/
@@ -49,7 +57,7 @@ pnpm clean
 
 `pnpm test` runs the macOS provider IPC smoke test. The legacy FUSE tests are available as `pnpm test:filer`, but they require a working `fuse-native` build for the current Node/platform combination.
 
-The macOS app bundles Node.js and the canonical `refinio.api` runtime. Swift talks to the host through authenticated private IPC, and the host uses refinio.api's existing stdio operation interface. The native path has no HTTP listener. See [provider build and runtime instructions](one.provider/README.md).
+The macOS app bundles Node.js and the canonical `filer.runtime` entry point. Its host uses the `refinio.api` operation transport over inherited pipes. See [provider build and runtime instructions](one.provider/README.md).
 
 `pnpm test:fotos` builds and tests Fotos browsing, importing, pairing, and sync through the Swift bridge. See [Fotos integration](docs/fotos-integration.md) for coverage, the runtime command, and the remaining native Finder installation blocker.
 
@@ -61,11 +69,3 @@ pnpm build:provider:swift
 pnpm test:provider:ipc
 pnpm test:provider:connection
 ```
-
-## Projects
-
-- `one.filer`
-- `one.fuse3`
-- `one.projfs`
-- `one.provider`
-- `specs`

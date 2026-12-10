@@ -26,22 +26,22 @@ cannot overwrite a newer settings version.
 | Setting | Filesystem path | `auto` rule |
 | --- | --- | --- |
 | `files` | `/Files` | Visible by default |
-| `fotos` | `/Fotos` | Visible when the owner's library is available. Incoming collections appear after share verification. |
-| `health.flexibel` | `/Gesundheit/Flexibel` | Visible when a verified Flexibel publication exists |
+| `fotos` | `/Bilder` | Visible when the owner's library is available. Incoming collections appear after share verification. |
+| `health.flexibel` | `/Gesundheit` | Visible when an accepted Edda or Flexibel clinical view contains verified records |
 
 `visible` forces the projection to mount even when it is empty. `hidden` keeps
 it out of the root regardless of content. Filer derives availability from the
 owned library and durable, verified publication roots. A transient network
 connection does not change the filesystem layout.
 
-The parent `/Gesundheit` is a category mount. It appears while Flexibel is
-effective and contains the product-owned `Flexibel` child. Future health products
-can add siblings without taking over the category name.
+The health mount groups records under `Studies`, `Patients`, `Questionnaires` and
+`Certificates`. The stable `health.flexibel` setting governs the whole mount.
+[Health projection](../../one/packages/health.core/src/health-filer-projection.ts)
 
 ## Removing a folder
 
-Deleting an empty configurable root changes its setting to `hidden`. Deleting
-`/Gesundheit/Flexibel` has the same effect. A populated folder returns
+Deleting an empty configurable root changes its setting to `hidden`. The health
+registry applies the same rule to the mount and its section hide paths. A populated folder returns
 `ENOTEMPTY`; Filer never interprets removal of a projection as permission to
 delete imported data or shared publications. Edit `folders.json` to restore a
 hidden folder or return it to `auto` mode.

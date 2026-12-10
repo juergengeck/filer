@@ -1,6 +1,6 @@
 # Files and shared Fotos collections
 
-The native Filer runtime owns two separate content projections:
+The macOS and Windows runtime serves imported files and Fotos collections through these mounts.
 
 - `/Files` accepts dropped files and folders. Every imported file is a typed
   `FilerStoredEntry` with a native `referenceToBlob`; `FilerFilesRoot`, addressed
@@ -8,15 +8,15 @@ The native Filer runtime owns two separate content projections:
   preserved, including non-photo files. Reimporting the same bytes at the same
   path is idempotent. A different file at an occupied path is rejected. Imported
   entries are read-only; directory capabilities permit adding children.
-- `/Fotos` combines the signed-in owner's writable Fotos library with read-only
+- `/Bilder` combines the signed-in owner's writable Fotos library with read-only
   collections shared from fotos.one. Each incoming collection folder is
   addressed by its scope ID and issuer, keeping different senders' collections
   separate. Incoming contents follow the sender's current `FotosShareManifest`
-  and explicit original BLOB variants.
+  and transferable original or preview BLOB variants. Collections expose `index.html`, `contact-sheet.svg`, an `entries/<photo>/` folder for each materialized photo with its original-media facet, and visible `one/` inspection data. Empty or pending-only collections are omitted.
 
 Use the existing Filer pairing controls to pair Filer with fotos.one, then share
 an individual collection to that Filer identity from fotos.one. A collection
-appears after Filer verifies the share. In the default `auto` mode, `/Fotos`
+appears after Filer verifies the share. In the default `auto` mode, `/Bilder`
 opens as soon as the owner's library is available, including an empty library
 before pairing. Its visibility can be overridden in
 `/ONE/System/settings/Filer/folders.json`.
@@ -27,9 +27,9 @@ non-empty folder is rejected as `ENOTEMPTY`. The same settings book can restore
 it or force either content projection visible or hidden. See
 [Dynamic folder configuration](dynamic-folder-configuration.md).
 
-The shared receiver in `fotos.core` verifies the recipient, issuer, scope,
+The collection receiver walks the publisher’s `FotosShareIndex` for the local recipient. Each index entry names an exact certificate chain. The receiver in `fotos.core` verifies the recipient, issuer, scope,
 certificate chain, and signature with the runtime's trusted keys. Revoked or
-invalid shares are excluded. Every content read checks current sharing state.
+invalid shares are excluded. The Bilder surface resolves reads through the current collection source.
 Changes to manifests and certificates invalidate observed Finder directories;
 committed file imports do the same for `/Files`. Received shares and imported
 file references survive runtime restarts.

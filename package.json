@@ -36,7 +36,8 @@
     "test:files": "pnpm build:harness && node scripts/test-files-collections-integration.mjs",
     "test:demand-supply": "pnpm build:harness && node scripts/test-demand-supply-grant-integration.mjs",
     "build:vger": "pnpm --dir ../one/packages/vger.core build && pnpm --dir ../vger/packages/vger.headless build",
-    "test:integration:all": "pnpm build:models && pnpm build:vger && pnpm --dir ../one/packages/trust.abac build && pnpm --dir ../one.edda/packages/edda.core build && pnpm --dir ../akte --filter @akte/app build && node scripts/integration/test-files-chum.mjs && node scripts/integration/test-vger-integration.mjs && node scripts/integration/test-akte-integration.mjs && node scripts/integration/test-fotos-integration.mjs && node scripts/integration/test-health-chum.mjs"
+    "test:integration:all": "pnpm build:models && pnpm build:vger && pnpm --dir ../one/packages/trust.abac build && pnpm --dir ../one.edda/packages/edda.core build && pnpm --dir ../akte --filter @akte/app build && node scripts/integration/test-files-chum.mjs && node scripts/integration/test-vger-integration.mjs && node scripts/integration/test-akte-integration.mjs && node scripts/integration/test-fotos-integration.mjs && node scripts/integration/test-health-chum.mjs",
+    "test:app-book": "pnpm --dir ../one/packages/source.core build && node --test scripts/app-book.test.mjs"
   },
   "keywords": [
     "one",
@@ -55,5 +56,12 @@
     "@refinio/filer.runtime": "link:../one/packages/filer.runtime",
     "@refinio/fotos.core": "link:../fotos/fotos.core",
     "@refinio/one.core": "workspace:*"
+  },
+  "exports": {
+    "./app-book": "./app-book.mjs"
+  },
+  "appBook": {
+    "name": "filer",
+    "module": "./app-book.mjs"
   }
 }
