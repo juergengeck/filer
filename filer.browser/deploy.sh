@@ -13,6 +13,5 @@ test -s "$app_dir/dist/index.html"
 
 output="$(mktemp -d)"
 trap 'rm -rf "$output"' EXIT
-cp -RL "$site_dir/public/." "$output/"
-cp -R "$app_dir/dist" "$output/app"
+node "$site_dir/stage-release.mjs" "$app_dir/dist" "$output"
 wrangler pages deploy "$output" --project-name filer-one --branch main
