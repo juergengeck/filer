@@ -238,16 +238,19 @@ export default class FuseApiToIFileSystemAdapter {
         position: number,
         cb: (err: number, bytesRead?: number) => void
     ): void {
-        if (this.fs.supportsChunkedReading(givenPath)) {
-            this.fs
-                .readFileInChunks(givenPath, length, position)
-                .then(res => {
-                    const bufferR = Buffer.from(res.content);
-                    bufferR.copy(buffer);
-                    cb(0, bufferR.length);
-                })
-                .catch((err: Error) => cb(handleError(err, this.logCalls), 0));
-        }
+        Promise.resolve()
+            .then(async () => {
+                if (this.fs.supportsChunkedReading(givenPath)) {
+                    return {file: await this.fs.readFileInChunks(givenPath, length, position), offset: 0};
+                }
+                return {file: await this.fs.readFile(givenPath), offset: position};
+            })
+            .then(({file, offset}) => {
+                const bufferR = Buffer.from(file.content).subarray(offset, offset + length);
+                const bytesRead = bufferR.copy(buffer, 0, 0, length);
+                cb(0, bytesRead);
+            })
+            .catch((err: Error) => cb(handleError(err, this.logCalls), 0));
     }
 
     /**

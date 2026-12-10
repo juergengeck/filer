@@ -10,6 +10,7 @@
         "install": "node ./build.js",
         "build": "node ./build.js",
         "test": "npm run build && nyc mocha test/**-test.js",
+        "test:desktop": "npm run build && node --test test/*.test.cjs",
         "start": "node --enable-source-maps lib/index.js -c configs/filer.json --secret dummy",
         "start-filer": "node --enable-source-maps lib/index.js -c configs/filer.json --secret dummy",
         "start-glue": "node --enable-source-maps lib/index.js -c configs/glue.json --secret dummy",
@@ -29,7 +30,8 @@
         "@refinio/one.models": "workspace:*",
         "commander": "^10.0.0",
         "fuse-native": "^2.2.6",
-        "rimraf": "^4.1.2"
+        "rimraf": "^4.1.2",
+        "ws": "8.21.0"
     },
     "devDependencies": {
         "@babel/core": "^7.20.2",
@@ -55,6 +57,7 @@
         "@typescript-eslint/parser": "^5.51.0",
         "@babel/eslint-parser": "^7.27.1",
         "chai": "^4.3.7",
+        "esbuild": "0.27.2",
         "eslint": "^8.34.0",
         "eslint-config-prettier": "^10.1.5",
         "eslint-plugin-jsdoc": "^40.0.0",

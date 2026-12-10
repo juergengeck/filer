@@ -144,7 +144,7 @@ export function handleError(
             if (FS_ERRORS[code as FSErrorCode].linuxErrCode === FS_INTERNAL_ERROR_CODE) {
                 console.log(new Error().stack);
                 console.error(err);
-                return 0;
+                return EIO;
             }
             return FS_ERRORS[code as FSErrorCode].linuxErrCode;
         }
@@ -152,11 +152,12 @@ export function handleError(
 
     // Handle one.core errors
     if (err.code && FS_ERRORS[err.code]) {
-        return FS_ERRORS[err.code].linuxErrCode;
+        const code = FS_ERRORS[err.code].linuxErrCode;
+        return code === FS_INTERNAL_ERROR_CODE ? EIO : code;
     }
 
     // Unknown error
     console.log(new Error().stack);
     console.error(err);
-    return 0;
+    return EIO;
 }

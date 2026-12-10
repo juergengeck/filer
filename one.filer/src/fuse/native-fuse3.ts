@@ -110,8 +110,22 @@ export class Fuse extends EventEmitter {
         this.operations = operations;
         this.options = options;
 
-        // Create the real fuse-native instance
-        this.realFuse = new realFuse(mountPath, operations, this.options);
+        // Adapters use (errno, count); fuse-native returns its first callback
+        // argument directly to FUSE as a byte count or negative errno.
+        const nativeOperations = {...operations};
+        const read = operations.read;
+        if (read) {
+            nativeOperations.read = (path, fd, buffer, length, position, cb) => {
+                read(path, fd, buffer, length, position, (errno, count) => cb(errno === 0 ? count ?? 0 : errno));
+            };
+        }
+        const write = operations.write;
+        if (write) {
+            nativeOperations.write = (path, fd, buffer, length, position, cb) => {
+                write(path, fd, buffer, length, position, (errno, count) => cb(errno === 0 ? count ?? 0 : errno));
+            };
+        }
+        this.realFuse = new realFuse(mountPath, nativeOperations, this.options);
     }
 
     mount(callback: (err?: Error | null) => void): void {
@@ -177,4 +191,4 @@ export class Fuse extends EventEmitter {
     }
 }
 
-export type OPERATIONS = Required<FuseOperations>; 
+export type OPERATIONS = Required<FuseOperations>;

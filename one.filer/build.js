@@ -18,12 +18,13 @@
  */
 
 const fs = require('fs');
-const {basename, dirname, join, sep} = require('path');
+const {basename, dirname, join, resolve, sep} = require('path');
 const {promisify} = require('util');
 const {execFileSync} = require('child_process');
 
 // @ts-ignore
 const babel = require('@babel/core');
+const esbuild = require('esbuild');
 
 const PLATFORMS = {
     nodejs: ['commonjs', 'es2015'],
@@ -339,10 +340,9 @@ function calledForSingleFile() {
     return '';
 }
 
-async function hackySetVersionNumberForCommander() {
-    console.log('\nProcessing file lib/index.js to set version info from package.json...');
+async function setExecutableVersion(targetDir) {
     const version = JSON.parse(await readFile(join(__dirname, 'package.json'), 'utf8')).version;
-    const file = join(__dirname, 'lib', 'index.js');
+    const file = resolve(__dirname, targetDir, 'index.js');
     const code = await readFile(file, 'utf8');
     let replaceCount = 0;
     await writeFile(
@@ -358,12 +358,43 @@ async function hackySetVersionNumberForCommander() {
 
     if (replaceCount !== 1) {
         console.error(
-            `Found ${replaceCount} ".version()" commands in lib/index.js, expecting exactly 1`
+            `Found ${replaceCount} ".version()" commands in ${file}, expecting exactly 1`
         );
         process.exit(1);
     }
 
-    console.log('...lib/index.js version set from package.json to', version);
+    console.log(file, 'version set from package.json to', version);
+}
+
+/**
+ * Bundle the executable's platform graph once while retaining native addon lookup.
+ * Canonical one.core exposes ES module imports; emitted CommonJS requires cannot
+ * consume those exports directly. Resolve them at build time within this CLI.
+ * @param {string} targetDir - The existing compiled output directory.
+ * @returns {Promise<void>}
+ */
+async function bundleNodeExecutable(targetDir) {
+    const executable = resolve(__dirname, targetDir, 'index.js');
+    const result = await esbuild.build({
+        absWorkingDir: __dirname,
+        entryPoints: [executable],
+        outfile: executable,
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        target: 'node20',
+        conditions: ['import'],
+        nodePaths: [join(__dirname, 'node_modules')],
+        external: ['fuse-native', 'ws'],
+        banner: {js: '#!/usr/bin/env node'},
+        sourcemap: true,
+        write: false,
+        allowOverwrite: true
+    });
+    for (const output of result.outputFiles) {
+        await writeFile(output.path, output.contents);
+    }
+    await chmod(executable, 0o755);
 }
 
 /**
@@ -392,9 +423,6 @@ async function run() {
 
         await transformAndWriteJsFile(destination, dirname(singleFile), basename(singleFile));
 
-        if (singleFile.endsWith('index.js')) {
-            await hackySetVersionNumberForCommander();
-        }
     }
 
     console.log(`\n========== Begin building one.filer (${moduleTarget}/${SYSTEM}) ==========`);
@@ -404,7 +432,10 @@ async function run() {
     await createDeclarationFiles(targetDir);
     await processAllFiles('test', 'test', SYSTEM);
 
-    await hackySetVersionNumberForCommander();
+    await setExecutableVersion(targetDir);
+    if (SYSTEM === 'nodejs' && moduleTarget === 'commonjs') {
+        await bundleNodeExecutable(targetDir);
+    }
 
     console.log(`\n========== Done building one.filer (${moduleTarget}/${SYSTEM}) ==========`);
 }
