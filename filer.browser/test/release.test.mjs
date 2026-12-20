@@ -39,6 +39,11 @@ test('combined release stages the validated app and enables its landing CTA', t 
     assert.ok(readFileSync(join(output, '404.html')).length);
     assert.ok(readFileSync(join(output, 'olive.svg')).length);
     assert.equal(lstatSync(join(output, 'olive.svg')).isSymbolicLink(), false);
+    const favicon = readFileSync(join(output, 'favicon.svg'), 'utf8');
+    assert.match(favicon, /#506b37/);
+    assert.match(favicon, /#bdd59f/);
+    assert.match(landing, /href="\/favicon\.svg"/);
+    assert.match(landing, /href="https:\/\/refinio\.one\/downloads#desktop-release-filer"/);
     assert.doesNotMatch(readFileSync(join(site, 'public/index.html'), 'utf8'), /href="\/app\/"/);
 });
 

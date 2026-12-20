@@ -27,5 +27,5 @@ await cp(publicDir, output, {recursive: true, dereference: true});
 await cp(appDist, stagedApp, {recursive: true, dereference: true});
 await writeFile(join(output, 'index.html'), landing.replace(
     availability,
-    '<a href="/app/">Open Filer <span aria-hidden="true">→</span></a>'
+    '<a class="cta" href="/app/">Open Filer <span aria-hidden="true">→</span></a>'
 ));

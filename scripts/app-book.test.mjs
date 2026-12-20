@@ -50,6 +50,10 @@ test('the guide diagrams cover each platform and every catalog journey step', as
   assert.deepEqual(platforms.map(([name]) => name).sort(), ['Browser', 'Expo', 'Linux', 'Windows', 'macOS']);
   for (const [name, body] of platforms) diagrams(body, name);
 
+  const matrix = chapters.get('Platform matrix and missing pieces');
+  assert.ok(matrix, 'Missing Platform matrix and missing pieces chapter');
+  diagrams(matrix, 'Platform matrix and missing pieces');
+
   for (const journey of catalog.journeys) {
     const section = chapters.get(journey.title);
     assert.ok(section, `Missing guide chapter for ${journey.id}`);
@@ -60,7 +64,8 @@ test('the guide diagrams cover each platform and every catalog journey step', as
     }
   }
   assert.deepEqual(new Set(chapters.keys()), new Set([
-    'Platform entry points', 'Evidence and executable discovery', ...catalog.journeys.map(journey => journey.title),
+    'Platform entry points', 'Platform matrix and missing pieces', 'Evidence and executable discovery',
+    ...catalog.journeys.map(journey => journey.title),
   ]));
 });
 
@@ -80,9 +85,23 @@ test('the package exposes the guide and the evidence commands address their decl
     for (const evidence of binding.evidence) {
       const cwd = path.resolve(root, evidence.cwd);
       assert.ok(statSync(cwd).isDirectory(), `Missing working directory for ${evidence.id}`);
-      const targets = evidence.command.split(/\s+/).filter(arg => /\.(?:mjs|cjs|js|ts)$/.test(arg));
-      assert.ok(targets.length, `Missing executable evidence target for ${evidence.id}`);
       const sources = evidence.sourceRefs.map(resolveRef);
+      const args = evidence.command.split(/\s+/);
+      if (args[0] === 'swift' && args[1] === 'test') {
+        const pkgIndex = args.indexOf('--package-path');
+        const pkgDir = pkgIndex >= 0 && args[pkgIndex + 1] ? path.resolve(cwd, args[pkgIndex + 1]) : cwd;
+        assert.ok(statSync(path.join(pkgDir, 'Package.swift')).isFile(), `Missing Swift package for ${evidence.id}`);
+        const filterIndex = args.indexOf('--filter');
+        assert.ok(filterIndex >= 0 && args[filterIndex + 1], `Missing Swift --filter target for ${evidence.id}`);
+        const filter = args[filterIndex + 1];
+        assert.ok(
+          sources.some(source => path.basename(source, '.swift') === filter && statSync(source).isFile()),
+          `${evidence.id} runs Swift filter ${filter} outside its declared sources`
+        );
+        continue;
+      }
+      const targets = args.filter(arg => /\.(?:mjs|cjs|js|ts)$/.test(arg));
+      assert.ok(targets.length, `Missing executable evidence target for ${evidence.id}`);
       for (const target of targets) {
         const absolute = path.resolve(cwd, target);
         assert.ok(sources.includes(absolute), `${evidence.id} runs ${target} outside its declared sources from ${cwd}`);

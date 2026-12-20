@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Browse your ONE files and folders with Filer.">
   <title>filer.one</title>
-  <link rel="icon" href="/olive.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <style>
     :root {
       color-scheme: light dark;
@@ -32,10 +32,20 @@
       min-height: 100svh;
       display: grid;
       place-items: center;
-      padding: 2rem 1.25rem;
+      padding: max(2rem, env(safe-area-inset-top, 0px)) 1.25rem 2rem;
       color: var(--ink);
       background: var(--paper);
       font: 1.125rem/1.5 "Inter", system-ui, sans-serif;
+    }
+    .ios-safe-area-top-cap {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: env(safe-area-inset-top, 0px);
+      background-color: var(--paper);
+      pointer-events: none;
+      z-index: 40;
     }
     main { max-width: 32rem; text-align: center; }
     .olive {
@@ -54,7 +64,7 @@
     }
     h1 span { color: var(--accent); }
     p { margin: 1.25rem 0 2rem; color: var(--muted); }
-    a {
+    .cta {
       display: inline-flex;
       align-items: center;
       gap: .85rem;
@@ -65,16 +75,30 @@
       font-weight: 650;
       text-decoration: none;
     }
-    a:hover { text-decoration: underline; text-underline-offset: .2em; }
-    a:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
+    .cta:hover { text-decoration: underline; text-underline-offset: .2em; }
+    .cta:focus-visible, .downloads a:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
+    .downloads {
+      margin: 2rem 0 0;
+      font-size: .95rem;
+      color: var(--muted);
+    }
+    .downloads a {
+      color: var(--accent);
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: .2em;
+    }
+    .downloads a:hover { color: var(--ink); }
   </style>
 </head>
 <body>
+  <div class="ios-safe-area-top-cap" aria-hidden="true"></div>
   <main>
     <span class="olive" aria-hidden="true"></span>
     <h1>filer<span>.</span>one</h1>
     <p>Browse your ONE files and folders in your browser.</p>
     <p id="app-availability">The browser app is not yet available here.</p>
+    <p class="downloads">Desktop builds for macOS and Windows are available at <a href="https://refinio.one/downloads#desktop-release-filer">refinio.one/downloads</a>.</p>
   </main>
 </body>
 </html>
