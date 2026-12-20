@@ -50,6 +50,13 @@ export class IFSProjFSProvider extends EventEmitter {
         return this.describe(await this.resolvePath(value));
     }
 
+    /** Fetch a bounded native thumbnail without hydrating original media bytes. */
+    async fetchThumbnail(value) {
+        if (typeof this.fileSystem.fetchThumbnail !== 'function') return undefined;
+        const target = await this.resolvePath(value);
+        return filerReadBudget.run(() => this.fileSystem.fetchThumbnail(target));
+    }
+
     /** Resolve Windows spelling with ProjFS's comparison, preserving the owner's actual name. */
     async resolvePath(value) {
         const target = canonical(value);

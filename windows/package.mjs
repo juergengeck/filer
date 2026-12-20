@@ -52,7 +52,7 @@ for (const pkgName of ['@resvg/resvg-js', '@resvg/resvg-js-win32-x64-msvc']) {
   }
   resvgPackages.push([pkgRoot, pkgManifest]);
 }
-for (const name of ['Install.ps1', 'Uninstall.ps1', 'README.md']) await copyFile(path.join(import.meta.dirname, name), path.join(output, name));
+for (const name of ['Install.ps1', 'Uninstall.ps1', 'README.md', 'release-verifier.mjs']) await copyFile(path.join(import.meta.dirname, name), path.join(output, name));
 const {appIcon} = await generateWindowsIcons({repository, outputDir: output});
 const compiler = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
 execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/win32icon:' + appIcon, '/out:' + path.join(output, 'Filer.exe'),

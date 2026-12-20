@@ -225,7 +225,9 @@ sealed class PairingEnvelope {
     public bool IsDeviceEnrollment;
     public Dictionary<string, object> Invitation;
     public string Email;
+    public string DisplayName;
     public string EnrollmentOwner;
+    public string ExpectedRemotePersonPublicKey;
 
     static bool IsHash(string value) {
         if (String.IsNullOrEmpty(value) || value.Length != 64) return false;
@@ -282,13 +284,23 @@ sealed class PairingEnvelope {
         if (protocolVersion != 2)
             throw new Exception("This invitation uses an unsupported pairing version. Create a new invitation in the other app.");
 
-        string email = QueryParam(uri.Query, "fe");
-        string queryOwner = QueryParam(uri.Query, "fdi");
-        string fragmentOwner = Program.Text(invitation, "deviceEnrollmentPersonId");
+        string email = QueryParam(uri.Query, "fe").Trim();
+        string displayName = QueryParam(uri.Query, "fn").Trim();
+        string queryOwner = QueryParam(uri.Query, "fdi").Trim().ToLowerInvariant();
+        string fragmentOwner = Program.Text(invitation, "deviceEnrollmentPersonId").Trim().ToLowerInvariant();
         if (!String.IsNullOrEmpty(queryOwner) && !String.IsNullOrEmpty(fragmentOwner) && queryOwner != fragmentOwner)
             throw new Exception("This invitation names conflicting enrollment owners. Create a new invitation in the other app.");
 
         string owner = !String.IsNullOrEmpty(queryOwner) ? queryOwner : fragmentOwner;
+        string queryPublicKey = QueryParam(uri.Query, "fpk").Trim().ToLowerInvariant();
+        if (!String.IsNullOrEmpty(queryPublicKey) && !IsHash(queryPublicKey))
+            throw new Exception("This invitation has an invalid pinned remote person public key. Create a new invitation in the other app.");
+        string fragmentPublicKey = Program.Text(invitation, "expectedRemotePersonPublicKey").Trim().ToLowerInvariant();
+        if (!String.IsNullOrEmpty(fragmentPublicKey) && !IsHash(fragmentPublicKey))
+            throw new Exception("This invitation has an invalid pinned remote person public key. Create a new invitation in the other app.");
+        if (!String.IsNullOrEmpty(queryPublicKey) && !String.IsNullOrEmpty(fragmentPublicKey) && queryPublicKey != fragmentPublicKey)
+            throw new Exception("This invitation names conflicting remote person public keys. Create a new invitation in the other app.");
+        string expectedRemotePersonPublicKey = !String.IsNullOrEmpty(fragmentPublicKey) ? fragmentPublicKey : queryPublicKey;
         string relation = Program.Text(invitation, "identityRelation");
         string mode = Program.Text(invitation, "mode");
         bool isEnrollment = mode == "IoM" || relation == "same-person" || relation == "device-enrollment" || !String.IsNullOrEmpty(owner);
@@ -299,7 +311,9 @@ sealed class PairingEnvelope {
             IsDeviceEnrollment = isEnrollment,
             Invitation = invitation,
             Email = email,
-            EnrollmentOwner = owner
+            DisplayName = displayName,
+            EnrollmentOwner = owner,
+            ExpectedRemotePersonPublicKey = expectedRemotePersonPublicKey
         };
     }
 }
@@ -445,6 +459,8 @@ sealed class Desktop : Form {
         Add(actions, "Pair device…", PairDevice);
         Add(actions, "Settings…", async delegate { if (Setup()) await Restart(); });
         Add(actions, "Refresh devices", RefreshDevices);
+        Add(actions, "Mount device", MountSelectedDevice);
+        Add(actions, "Unmount device", UnmountSelectedDevice);
         Add(actions, "Rename device", RenameDevice);
         Add(actions, "Forget device", ForgetDevice);
         Add(actions, "Restart", Restart);
@@ -672,9 +688,14 @@ sealed class Desktop : Form {
         };
         trayMenu.Items.Add(autostartItem);
 
-        trayMenu.Items.Add(new ToolStripMenuItem("Open Downloads Page…", null, delegate {
+        var updatesMenu = new ToolStripMenuItem("Updates");
+        updatesMenu.DropDownItems.Add(new ToolStripMenuItem("Check for Updates…", null, async delegate { await Run(CheckForUpdates); }));
+        updatesMenu.DropDownItems.Add(new ToolStripMenuItem("Download & Install Verified Update…", null, async delegate { await Run(DownloadAndInstallVerifiedUpdate); }));
+        updatesMenu.DropDownItems.Add(new ToolStripSeparator());
+        updatesMenu.DropDownItems.Add(new ToolStripMenuItem("Open Downloads Page…", null, delegate {
             try { Process.Start(Program.DownloadsUrl); } catch (Exception error) { Notice(error.Message); }
         }));
+        trayMenu.Items.Add(updatesMenu);
 
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add(new ToolStripMenuItem("Quit OneFiler", null, delegate { Quit(); }));
@@ -736,7 +757,7 @@ sealed class Desktop : Form {
         using (var form = new Form {Text = "Pair with Another Device", Icon = Icon, Width = 520, Height = 190, FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterScreen, MaximizeBox = false, MinimizeBox = false}) {
             form.Controls.Add(new Label {
-                Text = "Paste the invitation link from Cube or another ONE device. Device enrollment requires matching identity email.",
+                Text = "Paste the invitation link from Cube, Flexibel, or another ONE device.",
                 Left = 14, Top = 12, Width = 478, Height = 36
             });
             var field = new TextBox {Left = 14, Top = 54, Width = 476};
@@ -750,15 +771,11 @@ sealed class Desktop : Form {
 
         PairingEnvelope envelope = PairingEnvelope.Parse(url);
         if (envelope.IsDeviceEnrollment) {
-            if (!String.IsNullOrEmpty(envelope.Email)) {
-                string expected = envelope.Email.Trim().ToLowerInvariant();
-                string actual = Program.Text(config, "email").Trim().ToLowerInvariant();
-                if (expected != actual) {
-                    throw new Exception("This invitation enrolls a device for " + envelope.Email + ". This instance uses " + Program.Text(config, "email") + ".");
-                }
-            }
+            string confirmText = !String.IsNullOrEmpty(envelope.Email)
+                ? "This invitation enrolls this device under " + envelope.Email + ". If this instance uses a different primary email, " + envelope.Email + " will be added as a managed identity. Continue?"
+                : "This invitation enrolls this device under another identity. Continue?";
             var confirm = MessageBox.Show(
-                "This invitation enrolls this device under " + (!String.IsNullOrEmpty(envelope.Email) ? envelope.Email : "another identity") + ". Continue?",
+                confirmText,
                 "Enroll Device",
                 MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Question
@@ -770,10 +787,14 @@ sealed class Desktop : Form {
         UpdateStatus("Pairing...");
         try {
             if (envelope.IsDeviceEnrollment) {
-                await runtime.Call("pairing:acceptDeviceEnrollment", new {
-                    invitation = envelope.Invitation,
-                    expectedOwnerPersonId = envelope.EnrollmentOwner
-                });
+                var enrollPayload = new Dictionary<string, object> {
+                    {"invitation", envelope.Invitation},
+                    {"expectedOwnerPersonId", envelope.EnrollmentOwner}
+                };
+                if (!String.IsNullOrEmpty(envelope.Email)) enrollPayload["email"] = envelope.Email;
+                if (!String.IsNullOrEmpty(envelope.DisplayName)) enrollPayload["displayName"] = envelope.DisplayName;
+                if (!String.IsNullOrEmpty(envelope.ExpectedRemotePersonPublicKey)) enrollPayload["expectedRemotePersonPublicKey"] = envelope.ExpectedRemotePersonPublicKey;
+                await runtime.Call("pairing:acceptDeviceEnrollment", enrollPayload);
             } else {
                 await runtime.Call("pairing:connectUsingInvitation", new {
                     invitation = envelope.Invitation
@@ -816,6 +837,77 @@ sealed class Desktop : Form {
     Dictionary<string, object> Selected() {
         if (devices.SelectedItems.Count != 1) throw new Exception("Select a device first.");
         return (Dictionary<string, object>)devices.SelectedItems[0].Tag;
+    }
+
+    async Task MountSelectedDevice() {
+        var item = Selected();
+        if (Convert.ToBoolean(item["isCurrentDevice"])) throw new Exception("The current device is already local.");
+        string name = Program.Text(item, "name");
+        await runtime.Call("filer:performAction", new {actionId = "one.filer.action.device.mount", path = "/ONE/devices/" + name});
+        await RefreshDevices();
+    }
+
+    async Task UnmountSelectedDevice() {
+        var item = Selected();
+        if (Convert.ToBoolean(item["isCurrentDevice"])) throw new Exception("The current device cannot be unmounted.");
+        string name = Program.Text(item, "name");
+        await runtime.Call("filer:performAction", new {actionId = "one.filer.action.device.unmount", path = "/ONE/devices/" + name});
+        await RefreshDevices();
+    }
+
+    async Task<Dictionary<string, object>> RunReleaseVerifier(string args) {
+        string verifierPath = Path.Combine(Program.Bundle, "release-verifier.mjs");
+        if (!File.Exists(verifierPath)) throw new Exception("Signed update verifier is missing from this installation.");
+        string nodeExe = Path.Combine(Program.Bundle, "node.exe");
+        var psi = new ProcessStartInfo(nodeExe, "\"" + verifierPath + "\" " + args) {
+            WorkingDirectory = Program.Bundle,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        using (var proc = Process.Start(psi)) {
+            string stdout = await proc.StandardOutput.ReadToEndAsync();
+            string stderr = await proc.StandardError.ReadToEndAsync();
+            await Task.Run(delegate { proc.WaitForExit(); });
+            if (proc.ExitCode != 0) {
+                throw new Exception(String.IsNullOrWhiteSpace(stderr) ? "Release verification failed." : stderr.Trim());
+            }
+            return Program.Parse(stdout.Trim());
+        }
+    }
+
+    async Task CheckForUpdates() {
+        string current = String.IsNullOrEmpty(Program.Version) ? "0.0.0" : Program.Version;
+        var result = await RunReleaseVerifier("check \"" + current + "\"");
+        string state = Program.Text(result, "status");
+        string version = Program.Text(result, "version");
+        if (state == "updateAvailable") {
+            tray.ShowBalloonTip(6000, "OneFiler Update Available", "Verified release " + version + " is available. Open Updates to install.", ToolTipIcon.Info);
+        } else {
+            tray.ShowBalloonTip(4000, "OneFiler is Up to Date", "Running verified version " + current + " (latest " + version + ").", ToolTipIcon.Info);
+        }
+    }
+
+    async Task DownloadAndInstallVerifiedUpdate() {
+        string current = String.IsNullOrEmpty(Program.Version) ? "0.0.0" : Program.Version;
+        string updatesDir = Path.Combine(profile, "updates");
+        var result = await RunReleaseVerifier("download \"" + current + "\" \"" + updatesDir + "\"");
+        string state = Program.Text(result, "status");
+        string version = Program.Text(result, "version");
+        if (state != "readyToInstall") {
+            tray.ShowBalloonTip(4000, "OneFiler is Up to Date", "No newer verified release is available (latest " + version + ").", ToolTipIcon.Info);
+            return;
+        }
+        string installerPath = Program.Text(result, "filePath");
+        if (MessageBox.Show(
+            "Verified OneFiler " + version + " installer downloaded (SHA-256 verified against pinned root " + Program.Text(result, "rootFingerprint") + "). Install now?",
+            "Install Verified Update",
+            MessageBoxButtons.OKCancel,
+            MessageBoxIcon.Information
+        ) != DialogResult.OK) return;
+        Process.Start(installerPath);
+        Quit();
     }
 
     async Task RenameDevice() {
