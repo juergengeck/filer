@@ -29,8 +29,17 @@
       "path": "../../one/packages/filer.expo"
     },
     {
+      "name": "@refinio/fotos.core",
+      "path": "../../fotos/fotos.core",
+      "workspace": "../../one"
+    },
+    {
       "name": "@refinio/health.core",
       "path": "../../one/packages/health.core"
+    },
+    {
+      "name": "@refinio/media.core",
+      "path": "../../one/packages/media.core"
     },
     {
       "name": "@glueone/auth.core",
@@ -109,5 +118,10 @@
       "path": "../../one/packages/space.core"
     }
   ],
-  "transitivePackages": []
+  "transitivePackages": [
+    {
+      "name": "@refinio/provenance.core",
+      "path": "../../one/packages/provenance.core"
+    }
+  ]
 }

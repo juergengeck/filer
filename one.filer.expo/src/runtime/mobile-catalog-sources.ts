@@ -52,6 +52,18 @@ import {
     createHealthFilerProjection,
     type AcceptedHealthCut
 } from '@refinio/health.core/health-filer-projection';
+import type {FotosEntry, FotosManifest, FotosMediaVariant} from '@refinio/fotos.core';
+import {getOwnedFotosManifestId} from '@refinio/fotos.core/filesystem';
+import {
+    projectReceivedFotosShares,
+    type ReceivedFotosShareScope
+} from '@refinio/fotos.core/received-shares';
+import {
+    FotosCollectionSurface,
+    type FotosCollectionSurfaceEntity,
+    type FotosEntrySurfaceEntity,
+    type FotosExifMetadata
+} from '@refinio/media.core/fotos-surface';
 import type {BLOB, Person} from '@refinio/one.core/lib/recipes.js';
 import {getAllEntries} from '@refinio/one.core/lib/reverse-map-query.js';
 import {getObject} from '@refinio/one.core/lib/storage-unversioned-objects.js';
@@ -1207,6 +1219,228 @@ export async function loadSingleMobileChatEntity(
     };
 }
 
+function toMobileFotosExif(entry: FotosEntry): FotosExifMetadata | undefined {
+    const exif: FotosExifMetadata = {
+        ...(entry.exifDate ? {date: entry.exifDate} : {}),
+        ...(entry.exifCamera ? {camera: entry.exifCamera} : {}),
+        ...(entry.exifLens ? {lens: entry.exifLens} : {}),
+        ...(entry.exifFocalLength ? {focalLength: entry.exifFocalLength} : {}),
+        ...(entry.exifAperture ? {aperture: entry.exifAperture} : {}),
+        ...(entry.exifShutter ? {shutter: entry.exifShutter} : {}),
+        ...(entry.exifIso !== undefined ? {iso: entry.exifIso} : {}),
+        ...(entry.exifGpsLat !== undefined && entry.exifGpsLon !== undefined
+            ? {gps: {lat: entry.exifGpsLat, lon: entry.exifGpsLon}} : {}),
+        ...(entry.exifWidth !== undefined ? {width: entry.exifWidth} : {}),
+        ...(entry.exifHeight !== undefined ? {height: entry.exifHeight} : {})
+    };
+    return Object.keys(exif).length ? exif : undefined;
+}
+
+function parseMobileFotosTimeMs(value: string | undefined): number | undefined {
+    if (!value) return undefined;
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+function mobilePreviewFilename(filename: string, mime: string): string {
+    if (mime !== 'image/jpeg') return filename;
+    const dot = filename.lastIndexOf('.');
+    const ext = dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
+    if (ext === 'jpg' || ext === 'jpeg') return filename;
+    return dot > 0 ? `${filename.slice(0, dot)}.jpg` : `${filename}.jpg`;
+}
+
+async function resolveMobileFotosEntry(
+    entry: FotosEntry,
+    entryId: string
+): Promise<FotosEntrySurfaceEntity | undefined> {
+    const family = await calculateIdHashOfObj(entry as never);
+    let previewCandidate: {blob: SHA256Hash<BLOB>; mime: string; size: number} | undefined;
+    let chosen: {blob: SHA256Hash<BLOB>; mime: string; size: number; isPreview: boolean} | undefined;
+
+    for (const hash of entry.variants ?? []) {
+        let variant: FotosMediaVariant;
+        try {
+            variant = (await getObject(hash as never)) as FotosMediaVariant;
+        } catch (error) {
+            if (error instanceof Error && error.name === 'FileNotFoundError') continue;
+            throw error;
+        }
+        if (variant.role === 'original' && variant.blob) {
+            if (
+                variant.family === family
+                && variant.contentHash === entry.contentHash
+                && (variant.byteSize === undefined || variant.byteSize === entry.size)
+            ) {
+                chosen = {
+                    blob: variant.blob as SHA256Hash<BLOB>,
+                    mime: variant.mime || entry.mime,
+                    size: variant.byteSize ?? entry.size,
+                    isPreview: false
+                };
+                break;
+            }
+            continue;
+        }
+        if (
+            variant.role === 'preview'
+            && variant.blob
+            && variant.family === family
+            && (variant.byteSize === undefined || (Number.isSafeInteger(variant.byteSize) && variant.byteSize > 0))
+        ) {
+            previewCandidate ??= {
+                blob: variant.blob as SHA256Hash<BLOB>,
+                mime: variant.mime || 'image/jpeg',
+                size: variant.byteSize ?? entry.size
+            };
+        }
+    }
+
+    if (!chosen && previewCandidate) {
+        chosen = {...previewCandidate, isPreview: true};
+    }
+    if (!chosen) return undefined;
+
+    const rawFilename = entry.sourcePath?.split('/').pop()?.trim() || entry.originalFilename?.trim();
+    if (!rawFilename || rawFilename === '.' || rawFilename === '..') return undefined;
+    const filename = chosen.isPreview ? mobilePreviewFilename(rawFilename, chosen.mime) : rawFilename;
+    const displayName = chosen.isPreview
+        ? mobilePreviewFilename(entry.originalFilename ?? rawFilename, chosen.mime)
+        : (entry.originalFilename ?? rawFilename);
+    const exif = toMobileFotosExif(entry);
+
+    return {
+        entryId,
+        versionHash: `${entryId}:${String(chosen.blob)}`,
+        filename,
+        displayName,
+        originalBlobHash: chosen.blob,
+        mime: chosen.mime,
+        size: chosen.size,
+        ...(entry.thumb ? {thumbnail: {blobHash: entry.thumb as SHA256Hash<BLOB>, mime: 'image/jpeg'}} : {}),
+        ...(exif ? {exif} : {}),
+        ...(entry.tags?.size ? {tags: [...entry.tags]} : {}),
+        ...(parseMobileFotosTimeMs(entry.exifDate ?? entry.capturedAt) !== undefined
+            ? {capturedAtMs: parseMobileFotosTimeMs(entry.exifDate ?? entry.capturedAt)} : {}),
+        ...(parseMobileFotosTimeMs(entry.updatedAt) !== undefined
+            ? {addedAtMs: parseMobileFotosTimeMs(entry.updatedAt)} : {})
+    };
+}
+
+/**
+ * Load owned IoM Fotos library entries and verified received Fotos shares
+ * (collections and galleries from IoM or 3rd-party peers) across all managed
+ * local identities.
+ */
+export async function loadMobileFotosCollectionEntities(
+    ownerId: SHA256IdHash<Person>,
+    localIdentities: readonly SHA256IdHash<Person>[],
+    leute: LeuteModel
+): Promise<FotosCollectionSurfaceEntity[]> {
+    const collections: FotosCollectionSurfaceEntity[] = [];
+    const subjects = localIdentities.length > 0 ? localIdentities : [ownerId];
+
+    const ownedEntities: FotosEntrySurfaceEntity[] = [];
+    const seenOwnedHashes = new Set<string>();
+    for (const subject of subjects) {
+        let manifest: FotosManifest;
+        try {
+            const rootId = await calculateIdHashOfObj({
+                $type$: 'FotosManifest',
+                id: getOwnedFotosManifestId(String(subject))
+            } as never);
+            manifest = (await getObjectByIdHash(rootId as never)).obj as FotosManifest;
+        } catch (error) {
+            if (error instanceof Error && error.name === 'FileNotFoundError') continue;
+            continue;
+        }
+        for (const hash of [...(manifest.entries ?? [])].sort()) {
+            const key = String(hash);
+            if (seenOwnedHashes.has(key)) continue;
+            seenOwnedHashes.add(key);
+            try {
+                const entry = (await getObject(hash as never)) as FotosEntry;
+                const entity = await resolveMobileFotosEntry(entry, key);
+                if (entity) ownedEntities.push(entity);
+            } catch (error) {
+                if (error instanceof Error && error.name === 'FileNotFoundError') continue;
+            }
+        }
+    }
+    if (ownedEntities.length > 0) {
+        const rootId = await calculateIdHashOfObj({
+            $type$: 'FotosManifest',
+            id: getOwnedFotosManifestId(String(ownerId))
+        } as never);
+        collections.push({
+            collectionId: `owned:${String(rootId)}`,
+            collectionKey: 'owned',
+            owner: ownerId,
+            versionHash: `owned:${String(rootId)}:${ownedEntities.map(item => item.versionHash).join('|')}`,
+            name: 'Owned Library',
+            entries: ownedEntities
+        });
+    }
+
+    const verifySignature = async (signature: unknown): Promise<boolean> => {
+        try {
+            await leute.trust.waitForPendingTrustUpdates();
+            return await leute.trust.verifySignatureWithTrustedKeys(
+                signature as Parameters<typeof leute.trust.verifySignatureWithTrustedKeys>[0]
+            );
+        } catch {
+            return false;
+        }
+    };
+
+    const scopesByCertId = new Map<string, ReceivedFotosShareScope>();
+    for (const subject of subjects) {
+        try {
+            const received = await projectReceivedFotosShares(String(subject), verifySignature);
+            for (const scope of received) {
+                if (!scope.verified || scope.status !== 'active') continue;
+                if (!scopesByCertId.has(scope.certificateIdHash)) {
+                    scopesByCertId.set(scope.certificateIdHash, scope);
+                }
+            }
+        } catch (error) {
+            console.warn('[Filer Catalog] Failed to load received Fotos shares:', error);
+        }
+    }
+
+    const sortedScopes = [...scopesByCertId.values()].sort((left, right) =>
+        String(left.certificateIdHash).localeCompare(String(right.certificateIdHash))
+    );
+    for (const scope of sortedScopes) {
+        const seenContent = new Set<string>();
+        const entries: FotosEntrySurfaceEntity[] = [];
+        for (const entry of [...scope.entries].sort((left, right) =>
+            (left.sourcePath ?? '').localeCompare(right.sourcePath ?? '')
+        )) {
+            if (seenContent.has(entry.contentHash)) continue;
+            seenContent.add(entry.contentHash);
+            const entity = await resolveMobileFotosEntry(entry, entry.contentHash);
+            if (entity) entries.push(entity);
+        }
+        if (entries.length === 0) continue;
+        const publisherName = await resolveDisplayName(leute, scope.issuer as SHA256IdHash<Person>);
+        const title = scope.scopeName
+            ?? (scope.scope.kind === 'gallery'
+                ? (scope.scope.id === 'main' ? 'Gallery' : scope.scope.id)
+                : scope.scope.id);
+        collections.push({
+            collectionId: `shared:${scope.certificateIdHash}`,
+            collectionKey: String(scope.scope.id),
+            owner: scope.issuer as SHA256IdHash<Person>,
+            versionHash: `shared:${scope.certificateHash}:${entries.map(item => item.entryId).sort().join('|')}`,
+            name: `${publisherName} — ${title}`,
+            entries
+        });
+    }
+
+    return collections.sort((left, right) => left.name.localeCompare(right.name, 'en-US'));
+}
+
 /**
  * Build a minimal zero-copy `/Files`-only catalog for the background native
  * File Provider (Apple Files / Android DocumentsProvider). Never touches
@@ -1249,12 +1483,16 @@ export async function buildFilerMobileCatalog(sources: MobileCatalogSources): Pr
     };
 
     const includeFiles = sources.folderModes?.files !== 'hidden';
+    const includeFotos = sources.folderModes?.fotos !== 'hidden';
     const includeHealth = sources.folderModes?.['health.flexibel'] !== 'hidden';
 
-    const [filesRes, topicsRes, glueRes, contactsRes, healthRes] = await Promise.all([
+    const [filesRes, fotosRes, topicsRes, glueRes, contactsRes, healthRes] = await Promise.all([
         includeFiles
             ? time(() => loadMobileFilesEntries(sources.ownerId, sources.ownedFiles))
             : Promise.resolve({value: [] as MobileFilesEntry[], ms: 0}),
+        includeFotos
+            ? time(() => loadMobileFotosCollectionEntities(sources.ownerId, localIdentities, sources.leute))
+            : Promise.resolve({value: [] as FotosCollectionSurfaceEntity[], ms: 0}),
         sources.topicModel
             ? time(() => loadTopicChatEntities(sources.ownerId, sources.leute, sources.topicModel!))
             : Promise.resolve({value: [] as ChatTopicSurfaceEntity[], ms: 0}),
@@ -1279,6 +1517,15 @@ export async function buildFilerMobileCatalog(sources: MobileCatalogSources): Pr
             path: '/Files',
             entries: filesRes.value,
             showWhenEmpty: true
+        });
+    }
+
+    if (includeFotos && fotosRes.value.length > 0) {
+        roots.push({
+            kind: 'surface',
+            path: '/Bilder',
+            surface: FotosCollectionSurface,
+            entities: fotosRes.value
         });
     }
 

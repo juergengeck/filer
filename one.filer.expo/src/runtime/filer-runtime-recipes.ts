@@ -57,6 +57,7 @@ import {TagCoreRecipes, TagCoreReverseMaps} from '@refinio/tag.core';
 import {RuntimeSupplyDemandRecipes} from '@refinio/matching.core';
 import {FilesObjectRecipes} from '@refinio/filer.core';
 import {filerHostRecipes, filerHostReverseMaps} from '@refinio/filer.expo/host';
+import {createFotosOneCoreConfig} from '@refinio/fotos.core/one-core-config';
 
 const GLUE_FEED_REVERSE_MAPS: ReadonlyArray<[string, Set<string>]> = [
     ['GlueTrieSubtreeManifest', new Set(['owner'])]
@@ -112,6 +113,25 @@ export function getFilerRuntimeRecipes(): unknown[] {
         {name: 'filer.expo/host', recipes: filerHostRecipes as unknown[]}
     ];
 
+    const fotosConfig = createFotosOneCoreConfig({
+        recipes: [],
+        reverseMaps: [],
+        reverseMapsForIdObjects: []
+    });
+    const baseNames = new Set<string>();
+    for (const group of recipeGroups) {
+        for (const recipe of group.recipes) {
+            const name = (recipe as {name?: unknown} | null)?.name;
+            if (typeof name === 'string' && name.length > 0) baseNames.add(name);
+        }
+    }
+    const extraFotosRecipes = (fotosConfig.recipes as Array<{name?: string}>).filter(
+        recipe => typeof recipe?.name === 'string' && !baseNames.has(recipe.name)
+    );
+    if (extraFotosRecipes.length > 0) {
+        recipeGroups.push({name: 'fotos.core', recipes: extraFotosRecipes});
+    }
+
     const recipes: unknown[] = [];
     for (const group of recipeGroups) {
         if (!Array.isArray(group.recipes)) {
@@ -151,6 +171,11 @@ export function getFilerRuntimeRecipes(): unknown[] {
 }
 
 export function getFilerRuntimeReverseMaps(): Map<string, Set<string>> {
+    const fotosConfig = createFotosOneCoreConfig({
+        recipes: [],
+        reverseMaps: [],
+        reverseMapsForIdObjects: []
+    });
     return mergeReverseMaps(
         ReverseMapsStable,
         ReverseMapsExperimental,
@@ -162,15 +187,22 @@ export function getFilerRuntimeReverseMaps(): Map<string, Set<string>> {
         DeviceCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
         AssemblyCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
         filerHostReverseMaps as unknown as Iterable<[string, Set<string>]>,
+        fotosConfig.reverseMaps as unknown as Iterable<[string, Set<string>]>,
         GLUE_FEED_REVERSE_MAPS
     );
 }
 
 export function getFilerRuntimeReverseMapsForIdObjects(): Map<string, Set<string>> {
+    const fotosConfig = createFotosOneCoreConfig({
+        recipes: [],
+        reverseMaps: [],
+        reverseMapsForIdObjects: []
+    });
     return mergeReverseMaps(
         ReverseMapsForIdObjectsStable,
         ReverseMapsForIdObjectsExperimental,
-        TrustCoreReverseMapsForIdObjects as unknown as Iterable<[string, Set<string>]>
+        TrustCoreReverseMapsForIdObjects as unknown as Iterable<[string, Set<string>]>,
+        fotosConfig.reverseMapsForIdObjects as unknown as Iterable<[string, Set<string>]>
     );
 }
 

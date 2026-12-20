@@ -30,6 +30,10 @@ import {
 import {
     createHealthFilerProjection
 } from '@refinio/health.core/health-filer-projection';
+import {
+    FotosCollectionSurface,
+    type FotosCollectionSurfaceEntity
+} from '@refinio/media.core/fotos-surface';
 import type {BLOB} from '@refinio/one.core/lib/recipes.js';
 import {readBlobAsArrayBuffer} from '@refinio/one.core/lib/storage-blob.js';
 import {getObject} from '@refinio/one.core/lib/storage-unversioned-objects.js';
@@ -40,6 +44,7 @@ import {
     listMobileChatIndex,
     loadMobileContactEntities,
     loadMobileFilesEntries,
+    loadMobileFotosCollectionEntities,
     loadMobileHealthCuts,
     loadSingleMobileChatEntity,
     resolveDisplayName,
@@ -65,7 +70,7 @@ export interface MobileFilerNode {
     readonly modifiedMs?: number;
 }
 
-export type MobileFilerRootPrefix = '/Files' | '/Chats' | '/contacts' | '/Gesundheit';
+export type MobileFilerRootPrefix = '/Files' | '/Bilder' | '/Chats' | '/contacts' | '/Gesundheit';
 
 interface HealthSectionSnapshot {
     readonly name: string;
@@ -158,6 +163,9 @@ export class MobileFilerReader {
     private contactsCache: {gen: number; promise: Promise<ContactSurfaceEntity[]>} | null = null;
     private contactsGen = 0;
 
+    private bilderCache: {gen: number; promise: Promise<FotosCollectionSurfaceEntity[]>} | null = null;
+    private bilderGen = 0;
+
     private chatIndexCache: {gen: number; promise: Promise<Array<{entry: MobileChatIndexEntry; folderName: string}>>} | null = null;
     private chatEntitiesCache = new Map<string, {gen: number; promise: Promise<ChatTopicSurfaceEntity | null>}>();
     private chatsGen = 0;
@@ -172,6 +180,10 @@ export class MobileFilerReader {
         if (!prefix || prefix === '/contacts') {
             this.contactsGen += 1;
             this.contactsCache = null;
+        }
+        if (!prefix || prefix === '/Bilder') {
+            this.bilderGen += 1;
+            this.bilderCache = null;
         }
         if (!prefix || prefix === '/Chats') {
             this.chatsGen += 1;
@@ -198,6 +210,10 @@ export class MobileFilerReader {
         if (rootName === 'Files') {
             if (sources.folderModes?.files === 'hidden') return [];
             return this.listFilesDirectory(sources, rest);
+        }
+        if (rootName === 'Bilder') {
+            if (sources.folderModes?.fotos === 'hidden') return [];
+            return this.listBilderDirectory(sources, rest);
         }
         if (rootName === 'contacts') {
             return this.listContactsDirectory(sources, rest);
@@ -244,6 +260,9 @@ export class MobileFilerReader {
         if (rootName === 'Files') {
             return this.readFilesEntry(sources, rest);
         }
+        if (rootName === 'Bilder') {
+            return this.readBilderFile(sources, rest);
+        }
         if (rootName === 'contacts') {
             return this.readContactsFile(sources, rest);
         }
@@ -264,6 +283,15 @@ export class MobileFilerReader {
                 parentPath: '/',
                 name: 'Files',
                 kind: 'directory'
+            });
+        }
+        if (sources.folderModes?.fotos !== 'hidden') {
+            roots.push({
+                path: '/Bilder',
+                parentPath: '/',
+                name: 'Bilder',
+                kind: 'directory',
+                surfaceType: FotosCollectionSurface.type
             });
         }
         roots.push({
@@ -402,6 +430,42 @@ export class MobileFilerReader {
         }
         const buffer = await readBlobAsArrayBuffer(match.blob as never);
         return new Uint8Array(buffer);
+    }
+
+    private async getBilder(sources: MobileCatalogSources): Promise<FotosCollectionSurfaceEntity[]> {
+        if (this.bilderCache && this.bilderCache.gen === this.bilderGen) {
+            return this.bilderCache.promise;
+        }
+        const gen = this.bilderGen;
+        const promise = (async () => {
+            const localIdentities = await collectLocalIdentities(sources.ownerId, sources.leute);
+            return loadMobileFotosCollectionEntities(sources.ownerId, localIdentities, sources.leute);
+        })();
+        this.bilderCache = {gen, promise};
+        try {
+            return await promise;
+        } catch (error) {
+            if (this.bilderCache?.promise === promise) {
+                this.bilderCache = null;
+            }
+            throw error;
+        }
+    }
+
+    private async listBilderDirectory(
+        sources: MobileCatalogSources,
+        relSegments: string[]
+    ): Promise<MobileFilerNode[]> {
+        const entities = await this.getBilder(sources);
+        return this.listSurfacePath(sources, '/Bilder', FotosCollectionSurface, entities, relSegments);
+    }
+
+    private async readBilderFile(
+        sources: MobileCatalogSources,
+        relSegments: string[]
+    ): Promise<Uint8Array> {
+        const entities = await this.getBilder(sources);
+        return this.readSurfacePath('/Bilder', FotosCollectionSurface, entities, relSegments);
     }
 
     private async getContacts(sources: MobileCatalogSources): Promise<ContactSurfaceEntity[]> {

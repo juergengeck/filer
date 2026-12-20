@@ -4,6 +4,7 @@ import TopicModel from '@refinio/one.models/lib/models/Chat/TopicModel.js';
 import LeuteModel from '@refinio/one.models/lib/models/Leute/LeuteModel.js';
 import ConnectionsModel from '@refinio/one.models/lib/models/ConnectionsModel.js';
 import {OEvent} from '@refinio/one.models/lib/misc/OEvent.js';
+import {createAccess} from '@refinio/one.core/lib/access.js';
 import {
     getInstanceIdHash,
     getInstanceOwnerEmail,
@@ -14,6 +15,8 @@ import {
     onChumImportBatch
 } from '@refinio/one.core/lib/chum-sync.js';
 import type {Instance, Person} from '@refinio/one.core/lib/recipes.js';
+import {SET_ACCESS_MODE} from '@refinio/one.core/lib/storage-base-common.js';
+import {getOwnedFotosManifestId} from '@refinio/fotos.core/filesystem';
 import {getObject, onUnversionedObj} from '@refinio/one.core/lib/storage-unversioned-objects.js';
 import {getIdObject, onVersionedObj} from '@refinio/one.core/lib/storage-versioned-objects.js';
 import {storeArrayBufferAsBlob} from '@refinio/one.core/lib/storage-blob.js';
@@ -131,6 +134,16 @@ const HEALTH_UNVERSIONED_TYPES = new Set<string>([
     'ClinicalDataCertificate',
     'DirectCareEncounterCertificate',
     ...CLINICAL_DATA_TYPES
+]);
+
+const FOTOS_VERSIONED_TYPES = new Set([
+    'FotosManifest',
+    'FotosEntry',
+    'FotosMediaVariant',
+    'FotosShareIndex',
+    'FotosShareCertificate',
+    'FotosShareCertificateChain',
+    'FotosShareManifest'
 ]);
 
 const COMM_SERVER_URL_DEFAULT = 'wss://api.glue.one/comm';
@@ -331,6 +344,20 @@ export default class Model {
             this.setStartupStatus('Loading identities and chats...');
             this.ownedFiles = new FilesFileSystem(ownerId);
             await this.ownedFiles.init();
+            try {
+                const ownedFotosManifestId = await calculateIdHashOfObj({
+                    $type$: 'FotosManifest',
+                    id: getOwnedFotosManifestId(String(ownerId))
+                } as never);
+                await createAccess([{
+                    id: ownedFotosManifestId,
+                    person: [ownerId],
+                    hashGroup: [],
+                    mode: SET_ACCESS_MODE.ADD
+                }]);
+            } catch (error) {
+                console.warn('[Filer] Failed to grant own FotosManifest access:', error);
+            }
             await this.initSettings(instanceId, ownerId);
 
             const leute = new LeuteModel(this.commServerUrl);
@@ -533,7 +560,12 @@ export default class Model {
             leute.onUpdated(() => {
                 syncManagedIdentities();
                 invalidateRoot('/contacts');
+                invalidateRoot('/Bilder');
             }),
+            ...(leute.trust ? [
+                leute.trust.onTrustedKeysChanged(() => invalidateRoot('/Bilder')),
+                leute.trust.onPersonRightsChanged(() => invalidateRoot('/Bilder'))
+            ] : []),
             channelManager.onUpdated(() => invalidateRoot('/Chats')),
             onVersionedObj.addListener(result => {
                 const obj = result.obj as {$type$?: string; namespace?: string} | undefined;
@@ -549,6 +581,8 @@ export default class Model {
                 }
                 if (FILES_VERSIONED_TYPES.has(type)) {
                     invalidateRoot('/Files');
+                } else if (FOTOS_VERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/Bilder');
                 } else if (CONTACTS_VERSIONED_TYPES.has(type)) {
                     invalidateRoot('/contacts');
                 } else if (CHATS_VERSIONED_TYPES.has(type)) {
@@ -578,6 +612,8 @@ export default class Model {
                     invalidateRoot('/Chats');
                 } else if (event.root.oneType === 'Signature') {
                     invalidateRoot('/Gesundheit');
+                } else if (FOTOS_VERSIONED_TYPES.has(String(event.root.oneType))) {
+                    invalidateRoot('/Bilder');
                 }
             }),
             onChumImportBatch.addListener(event => {
@@ -586,6 +622,7 @@ export default class Model {
                 for (const imported of event.batch.imported) {
                     if (imported.kind === 'blob') {
                         dirty.add('/Files');
+                        dirty.add('/Bilder');
                         dirty.add('/Chats');
                         continue;
                     }
@@ -596,6 +633,8 @@ export default class Model {
                     }
                     if (FILES_VERSIONED_TYPES.has(imported.type) || FILES_UNVERSIONED_TYPES.has(imported.type)) {
                         dirty.add('/Files');
+                    } else if (FOTOS_VERSIONED_TYPES.has(imported.type)) {
+                        dirty.add('/Bilder');
                     } else if (CONTACTS_VERSIONED_TYPES.has(imported.type)) {
                         dirty.add('/contacts');
                     } else if (CHATS_VERSIONED_TYPES.has(imported.type) || CHATS_UNVERSIONED_TYPES.has(imported.type)) {

@@ -75,6 +75,7 @@ function NodeIcon({node}: {node: MobileFilerNode}) {
             return <HeartPulse size={19} color={palette.accent} />;
         }
         if (node.path === '/Gesundheit') return <HeartPulse size={20} color={palette.accent} />;
+        if (node.path === '/Bilder' || node.path.startsWith('/Bilder/')) return <FileImage size={19} color={palette.accent} />;
         if (node.path === '/Chats' || node.surfaceType === 'Topic') return <MessageSquare size={19} color={palette.accent} />;
         if (node.path === '/contacts' || node.surfaceType === 'Contact') return <UserRound size={19} color={palette.accent} />;
         if (node.path === '/Files') return <FolderOpen size={20} color={palette.accent} />;
@@ -110,6 +111,7 @@ function describeDirectorySubtitle(node: MobileFilerNode): string {
     if (node.name === 'one') return 'Raw ONE objects & exports';
     if (node.name === 'attachments') return 'Shared media & files';
     if (node.path === '/Chats') return 'Conversations & glue.one feeds';
+    if (node.path === '/Bilder') return 'Owned & shared photo collections';
     if (node.path === '/contacts') return 'People & contact cards';
     if (node.path === '/Files') return `Synced zero-copy into ${NATIVE_FILES_LABEL}`;
     if (node.surfaceType === 'Topic') return 'Conversation';
@@ -155,6 +157,12 @@ function describeEmptyFolder(path: string): {title: string; hint: string} {
         return {
             title: 'No local files yet',
             hint: 'Tap + File to save a file here and project it into Apple Files.'
+        };
+    }
+    if (path === '/Bilder') {
+        return {
+            title: 'No photos shared yet',
+            hint: 'Pair or connect an IoM or 3rd-party Fotos instance in Devices to see owned and shared collections here.'
         };
     }
     return {

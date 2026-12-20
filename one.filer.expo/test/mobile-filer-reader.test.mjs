@@ -179,7 +179,7 @@ test('MobileFilerReader reads ONE strictly on demand: root and /Chats listing do
         const rootNodes = await reader.listDirectory('/');
         assert.deepEqual(
             rootNodes.map(n => n.path).sort(),
-            ['/Chats', '/Files', '/Gesundheit', '/contacts']
+            ['/Bilder', '/Chats', '/Files', '/Gesundheit', '/contacts']
         );
         assert.equal(readObjectCalls.length, 0);
         assert.equal(filesGetEntriesCalls, 0);

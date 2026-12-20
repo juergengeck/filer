@@ -361,12 +361,13 @@ test('installCatalogWatchers scopes native /Files refreshes to Files changes and
         assert.equal(filesHostRefreshes, 1);
         assert.deepEqual(invalidated, ['/Files', '/Gesundheit']);
 
-        // Contact and chat mutations invalidate only their own roots without rebuilding /Files.
+        // Contact, chat, and Fotos mutations invalidate only their own roots without rebuilding /Files.
         versionedListener({obj: {$type$: 'Profile'}});
         versionedListener({obj: {$type$: 'Topic'}});
+        versionedListener({obj: {$type$: 'FotosShareManifest'}});
         await flush();
         assert.equal(filesHostRefreshes, 1);
-        assert.deepEqual(invalidated, ['/Files', '/Gesundheit', '/contacts', '/Chats']);
+        assert.deepEqual(invalidated, ['/Files', '/Gesundheit', '/contacts', '/Chats', '/Bilder']);
     } finally {
         delete globalThis.__watcherTestVersioned;
         delete globalThis.__watcherTestChumBatch;

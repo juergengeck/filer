@@ -73,7 +73,9 @@
     "@refinio/cube.core": "file:./vendor/refinio-cube.core-0.1.0-bc8816fe3b6428b4.tgz",
     "@refinio/group.core": "file:./vendor/refinio-group.core-0.1.0-3129a70322c7e9d5.tgz",
     "@refinio/space.core": "file:./vendor/refinio-space.core-0.1.0-fb6cf1d4e988d680.tgz",
-    "@glueone/auth.core": "file:./vendor/glueone-auth.core-1.0.0-dac8bb33404f3596.tgz"
+    "@glueone/auth.core": "file:./vendor/glueone-auth.core-1.0.0-dac8bb33404f3596.tgz",
+    "@refinio/fotos.core": "file:./vendor/refinio-fotos.core-0.1.0-bb5c215ced40be86.tgz",
+    "@refinio/media.core": "file:./vendor/refinio-media.core-0.1.0-72624da8303261c7.tgz"
   },
   "devDependencies": {
     "@types/react": "~19.2.4",
@@ -108,7 +110,10 @@
     "@refinio/trust.role": "file:./vendor/refinio-trust.role-1.0.0-a243c32fcb82fd25.tgz",
     "@refinio/cube.core": "file:./vendor/refinio-cube.core-0.1.0-bc8816fe3b6428b4.tgz",
     "@refinio/group.core": "file:./vendor/refinio-group.core-0.1.0-3129a70322c7e9d5.tgz",
-    "@refinio/space.core": "file:./vendor/refinio-space.core-0.1.0-fb6cf1d4e988d680.tgz"
+    "@refinio/space.core": "file:./vendor/refinio-space.core-0.1.0-fb6cf1d4e988d680.tgz",
+    "@refinio/fotos.core": "file:./vendor/refinio-fotos.core-0.1.0-bb5c215ced40be86.tgz",
+    "@refinio/media.core": "file:./vendor/refinio-media.core-0.1.0-72624da8303261c7.tgz",
+    "@refinio/provenance.core": "file:./vendor/refinio-provenance.core-0.1.0-7b93a1831b96f5b2.tgz"
   },
   "pnpm": {
     "overrides": {
@@ -138,7 +143,10 @@
       "@refinio/trust.role": "file:./vendor/refinio-trust.role-1.0.0-a243c32fcb82fd25.tgz",
       "@refinio/cube.core": "file:./vendor/refinio-cube.core-0.1.0-bc8816fe3b6428b4.tgz",
       "@refinio/group.core": "file:./vendor/refinio-group.core-0.1.0-3129a70322c7e9d5.tgz",
-      "@refinio/space.core": "file:./vendor/refinio-space.core-0.1.0-fb6cf1d4e988d680.tgz"
+      "@refinio/space.core": "file:./vendor/refinio-space.core-0.1.0-fb6cf1d4e988d680.tgz",
+      "@refinio/fotos.core": "file:./vendor/refinio-fotos.core-0.1.0-bb5c215ced40be86.tgz",
+      "@refinio/media.core": "file:./vendor/refinio-media.core-0.1.0-72624da8303261c7.tgz",
+      "@refinio/provenance.core": "file:./vendor/refinio-provenance.core-0.1.0-7b93a1831b96f5b2.tgz"
     },
     "packageManager": "pnpm@9.15.0"
   },
