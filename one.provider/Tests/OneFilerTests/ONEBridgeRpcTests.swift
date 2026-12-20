@@ -211,7 +211,7 @@ final class ONEBridgeRpcTests: XCTestCase {
 
     /// Mounted publication paths remain bounded even when their roots expand.
     func testPublishedNotificationPathsRejectTraversal() {
-        for path in ["/Gesundheit", "/Files", "/Bilder", "/Fotos", "/contacts", "/Chats", "/chats", "/Gesundheit/Flexibel/Patient/Temperatur", "/Files/folder", "/Bilder/Summer", "/Fotos/collection", "/contacts/Alice", "/Chats/General", "/chats/General", "/ONE", "/ONE/System", "/ONE/System/debug", "/ONE/System/debug/tries", "/ONE/System/journal", "/ONE/System/journal/qa-report.json", "/ONE/System/settings", "/ONE/System/settings/Filer/folders.json"] {
+        for path in ["/Gesundheit", "/Files", "/Dateien", "/Freigaben", "/Bilder", "/Fotos", "/contacts", "/Chats", "/chats", "/Gesundheit/Flexibel/Patient/Temperatur", "/Files/folder", "/Dateien/SharedFolder", "/Freigaben/Alice/Project", "/Bilder/Summer", "/Fotos/collection", "/contacts/Alice", "/Chats/General", "/chats/General", "/ONE", "/ONE/System", "/ONE/System/debug", "/ONE/System/debug/tries", "/ONE/System/journal", "/ONE/System/journal/qa-report.json", "/ONE/System/settings", "/ONE/System/settings/Filer/folders.json"] {
             XCTAssertTrue(NodeRuntimeProcess.isPublishedDirectory(path), path)
         }
         for path in ["/objects", "/objects/object-1/Shared with/Alice", "/arbitrary/path", "/FilesOther", "/Fotos/../ONE", "/Files/./item", "/Files//item", "/Gesundheit/", "/Files/a\\b", "/Fotos/a\0b", "/ONE/arbitrary", "/ONE/System/other", "/ONE/System/journal/../objects", "/ONE/System/journalOther"] {
