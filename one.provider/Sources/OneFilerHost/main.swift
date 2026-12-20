@@ -60,7 +60,7 @@ if arguments.count > 1 {
             let method = arguments[3]
             let operation = try RuntimeService.qaOperation(method: method)
             var parameters: [String: Any] = [:]
-            if ["runFullProtocol", "waitForFotos"].contains(method) {
+            if ["runFullProtocol", "waitForFotos", "createOwnedFolder", "publishSupply", "demandFolder", "withdrawSupply", "withdrawDemand"].contains(method) {
                 guard let data = try FileHandle.standardInput.read(upToCount: 8 * 1024 * 1024 + 1),
                       data.count <= 8 * 1024 * 1024,
                       let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
