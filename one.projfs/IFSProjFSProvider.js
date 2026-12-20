@@ -86,7 +86,7 @@ export class IFSProjFSProvider extends EventEmitter {
         return entry;
     }
 
-    /** Discover mount roots that advertise child ingestion (e.g. /Files, /Fotos, future /chats). */
+    /** Discover mount roots that advertise child ingestion (e.g. /Files, /Fotos, /Dateien, /Freigaben/<owner>/<folder>). */
     async resolveWritableRoots() {
         if (!this.importLocal) return [];
         if (Array.isArray(this.importRoots)) return this.importRoots.map(canonical);
@@ -99,6 +99,27 @@ export class IFSProjFSProvider extends EventEmitter {
                     const info = await this.fileSystem.stat(candidate);
                     if (info.canAddChildren === true || (candidate === '/Files' && info.canAddChildren !== false)) {
                         roots.add(candidate);
+                    } else if (candidate === '/Freigaben' && (info.mode & 0o170000) === 0o40000) {
+                        const {children: owners} = await this.fileSystem.readDir(candidate);
+                        for (const owner of owners) {
+                            const ownerPath = canonical(`${candidate}/${owner}`);
+                            try {
+                                const {children: folders} = await this.fileSystem.readDir(ownerPath);
+                                for (const folder of folders) {
+                                    const folderPath = canonical(`${ownerPath}/${folder}`);
+                                    try {
+                                        const folderInfo = await this.fileSystem.stat(folderPath);
+                                        if (folderInfo.canAddChildren === true) {
+                                            roots.add(folderPath);
+                                        }
+                                    } catch {
+                                        // Skip unreadable/ephemeral shared folder entries.
+                                    }
+                                }
+                            } catch {
+                                // Skip unreadable/ephemeral owner buckets.
+                            }
+                        }
                     }
                 } catch {
                     // Skip unreadable/ephemeral entries when probing writable roots.

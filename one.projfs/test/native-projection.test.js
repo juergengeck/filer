@@ -152,3 +152,67 @@ test('shutdown drains an outstanding owner read', {timeout: 10000}, async () => 
         await rm(root, {recursive: true, force: true});
     }
 });
+
+/** Nested writable shared folders under /Freigaben/<owner>/<folder> become writable roots across refreshes. */
+test('native projection: /Dateien and dynamic /Freigaben/<owner>/<folder> writable roots', {timeout: 30000}, async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'filer-native-'));
+    const imports = [];
+    let sharedMounted = false;
+    const fileSystem = {
+        async stat(target) {
+            if (target === '/Dateien' || target === '/Dateien/Work') return {mode: 0o40755, size: 0, canAddChildren: true};
+            if (target === '/' || target === '/Freigaben') return {mode: 0o40555, size: 0, canAddChildren: false};
+            if (sharedMounted && target === '/Freigaben/Alice') return {mode: 0o40555, size: 0, canAddChildren: false};
+            if (sharedMounted && target === '/Freigaben/Alice/Writable') return {mode: 0o40755, size: 0, canAddChildren: true};
+            if (sharedMounted && target === '/Freigaben/Alice/ReadOnly') return {mode: 0o40555, size: 0, canAddChildren: false};
+            throw Object.assign(new Error('Missing'), {code: -2});
+        },
+        async readDir(target) {
+            if (target === '/') return {children: ['Dateien', 'Freigaben']};
+            if (target === '/Dateien') return {children: ['Work']};
+            if (target === '/Dateien/Work') return {children: []};
+            if (target === '/Freigaben') return {children: sharedMounted ? ['Alice'] : []};
+            if (sharedMounted && target === '/Freigaben/Alice') return {children: ['Writable', 'ReadOnly']};
+            if (sharedMounted && (target === '/Freigaben/Alice/Writable' || target === '/Freigaben/Alice/ReadOnly')) return {children: []};
+            throw Object.assign(new Error('Missing'), {code: -2});
+        },
+        async readFile() { throw new Error('Whole-file reads are forbidden'); },
+        async readFileInChunks() { throw new Error('Unexpected chunk read'); }
+    };
+    const provider = new IFSProjFSProvider({
+        virtualRoot: root,
+        fileSystem,
+        async importLocal(target, local, directory) {
+            imports.push({target, content: directory ? null : await readFile(local, 'utf8')});
+        }
+    });
+    try {
+        await provider.start();
+        const ownImported = once(provider, 'imported', {signal: AbortSignal.timeout(10000)});
+        await promisify(execFile)(process.execPath, ['-e',
+            "require('node:fs').writeFileSync(process.argv[1], 'owned bytes')",
+            path.join(root, 'Dateien', 'Work', 'note.txt')]);
+        assert.deepEqual(await ownImported, ['/Dateien/Work/note.txt']);
+
+        sharedMounted = true;
+        await provider.refresh(['/Freigaben']);
+
+        const sharedImported = once(provider, 'imported', {signal: AbortSignal.timeout(10000)});
+        await promisify(execFile)(process.execPath, ['-e',
+            "require('node:fs').writeFileSync(process.argv[1], 'shared bytes')",
+            path.join(root, 'Freigaben', 'Alice', 'Writable', 'reply.txt')]);
+        assert.deepEqual(await sharedImported, ['/Freigaben/Alice/Writable/reply.txt']);
+        assert.equal(imports.find(item => item.target === '/Freigaben/Alice/Writable/reply.txt')?.content, 'shared bytes');
+
+        await assert.rejects(promisify(execFile)(process.execPath, ['-e',
+            "require('node:fs').writeFileSync(process.argv[1], 'nope')",
+            path.join(root, 'Freigaben', 'Alice', 'ReadOnly', 'blocked.txt')]));
+        await assert.rejects(promisify(execFile)(process.execPath, ['-e',
+            "require('node:fs').writeFileSync(process.argv[1], 'nope')",
+            path.join(root, 'Freigaben', 'Alice', 'blocked.txt')]));
+    } finally {
+        await provider.stop();
+        assert.ok(root.startsWith(path.join(tmpdir(), 'filer-native-')));
+        await rm(root, {recursive: true, force: true});
+    }
+});
