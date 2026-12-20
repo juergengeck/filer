@@ -9,10 +9,26 @@ import {
     ReverseMapsForIdObjectsExperimental
 } from '@refinio/one.models/lib/recipes/reversemaps-experimental.js';
 import GlueContentRecipes from '@glueone/glue.core/recipes/GlueContentRecipes.js';
+import GlueFeedSubtreeRecipes from '@glueone/glue.core/recipes/GlueFeedSubtreeRecipes.js';
+import {DemandChainRecipes} from '@glueone/glue.core/recipes/DemandChainRecipes.js';
 import PresenceRecipes from '@glueone/glue.core/recipes/PresenceRecipes.js';
-import GlueAuthorityRecipes from '@glueone/glue.core/recipes/GlueAuthorityRecipes.js';
+import TimeTrieRecipes from '@glueone/glue.core/recipes/TimeTrieRecipes.js';
+import DomainRecipes from '@glueone/glue.core/recipes/DomainRecipes.js';
+import GlueMarketRecipes from '@glueone/glue.core/recipes/GlueMarketRecipes.js';
+import MarketProfileRecipes from '@glueone/glue.core/recipes/MarketProfileRecipes.js';
+import {CertificatePaymentRecipes} from '@glueone/glue.core/recipes/CertificatePaymentRecipes.js';
+import {GlueCertificateCheckoutAttemptRecipe} from '@glueone/glue.core/recipes/CertificateCheckoutAttempt.js';
+import {GlueCertificateCheckoutStateRecipe} from '@glueone/glue.core/recipes/CertificateCheckoutState.js';
+import GlueAuthorityRecipes, {
+    GlueAuthorityHistoryDeclarations
+} from '@glueone/glue.core/recipes/GlueAuthorityRecipes.js';
 import GlueInstanceAuthorizationRecipes from '@glueone/glue.core/recipes/GlueInstanceAuthorization.js';
-import {ConnectionPhoneBookRecipes} from '@refinio/connection.core/recipes';
+import {GlueDeviceDelegationRecipes} from '@glueone/glue.core/recipes/GlueDeviceDelegation.js';
+import {
+    ConnectionPhoneBookHistoryDeclarations,
+    ConnectionPhoneBookRecipes
+} from '@refinio/connection.core/recipes';
+import {CubeCoreRecipes} from '@refinio/cube.core/recipes/index.js';
 import {
     AssemblyCoreRecipes,
     AssemblyCoreReverseMaps,
@@ -22,10 +38,29 @@ import {DeviceCoreRecipes, DeviceCoreReverseMaps} from '@refinio/device.core/rec
 import {SettingsRecipes} from '@refinio/settings.core/recipes/index.js';
 import {
     AllRecipes as TrustCoreRecipes,
-    AllReverseMaps as TrustCoreReverseMaps
+    AllReverseMaps as TrustCoreReverseMaps,
+    AllReverseMapsForIdObjects as TrustCoreReverseMapsForIdObjects
 } from '@refinio/trust.core/recipes/index.js';
+import {
+    PersonalTrustRecipes,
+    PersonalTrustReverseMaps
+} from '@refinio/trust.me/recipes';
+import {
+    RoleTrustRecipes,
+    RoleTrustReverseMaps
+} from '@refinio/trust.role/recipes/index.js';
+import {
+    HealthClinicalRecipes,
+    HealthClinicalReverseMaps
+} from '@refinio/health.core/recipes/index.js';
+import {TagCoreRecipes, TagCoreReverseMaps} from '@refinio/tag.core';
 import {RuntimeSupplyDemandRecipes} from '@refinio/matching.core';
+import {FilesObjectRecipes} from '@refinio/filer.core';
 import {filerHostRecipes, filerHostReverseMaps} from '@refinio/filer.expo/host';
+
+const GLUE_FEED_REVERSE_MAPS: ReadonlyArray<[string, Set<string>]> = [
+    ['GlueTrieSubtreeManifest', new Set(['owner'])]
+];
 
 function mergeReverseMaps(...groups: Iterable<[string, Set<string>]>[]): Map<string, Set<string>> {
     const merged = new Map<string, Set<string>>();
@@ -47,15 +82,33 @@ export function getFilerRuntimeRecipes(): unknown[] {
         {name: 'one.models/stable', recipes: RecipesStable as unknown[]},
         {name: 'one.models/experimental', recipes: RecipesExperimental as unknown[]},
         {name: 'glue.core/content', recipes: GlueContentRecipes as unknown[]},
+        {name: 'glue.core/feed-subtree', recipes: GlueFeedSubtreeRecipes as unknown[]},
+        {name: 'glue.core/demand-chain', recipes: DemandChainRecipes as unknown[]},
         {name: 'glue.core/presence', recipes: PresenceRecipes as unknown[]},
+        {name: 'glue.core/time-trie', recipes: TimeTrieRecipes as unknown[]},
+        {name: 'glue.core/domain', recipes: DomainRecipes as unknown[]},
+        {name: 'glue.core/market', recipes: GlueMarketRecipes as unknown[]},
+        {name: 'glue.core/market-profile', recipes: MarketProfileRecipes as unknown[]},
+        {name: 'glue.core/certificate-payment', recipes: CertificatePaymentRecipes as unknown[]},
+        {
+            name: 'glue.core/certificate-checkout',
+            recipes: [GlueCertificateCheckoutAttemptRecipe, GlueCertificateCheckoutStateRecipe] as unknown[]
+        },
         {name: 'glue.core/authority', recipes: GlueAuthorityRecipes as unknown[]},
         {name: 'glue.core/instance-authorization', recipes: GlueInstanceAuthorizationRecipes as unknown[]},
+        {name: 'glue.core/device-delegation', recipes: GlueDeviceDelegationRecipes as unknown[]},
         {name: 'connection.core/phonebook', recipes: ConnectionPhoneBookRecipes as unknown[]},
+        {name: 'cube.core', recipes: CubeCoreRecipes as unknown[]},
         {name: 'assembly.core', recipes: AssemblyCoreRecipes as unknown[]},
         {name: 'device.core', recipes: DeviceCoreRecipes as unknown[]},
         {name: 'settings.core', recipes: SettingsRecipes as unknown[]},
         {name: 'trust.core', recipes: TrustCoreRecipes as unknown[]},
+        {name: 'trust.me', recipes: PersonalTrustRecipes as unknown[]},
+        {name: 'trust.role', recipes: RoleTrustRecipes as unknown[]},
+        {name: 'health.core/clinical', recipes: HealthClinicalRecipes as unknown[]},
+        {name: 'tag.core', recipes: TagCoreRecipes as unknown[]},
         {name: 'matching.core/runtime', recipes: RuntimeSupplyDemandRecipes as unknown[]},
+        {name: 'filer.core/objects', recipes: FilesObjectRecipes as unknown[]},
         {name: 'filer.expo/host', recipes: filerHostRecipes as unknown[]}
     ];
 
@@ -71,7 +124,7 @@ export function getFilerRuntimeRecipes(): unknown[] {
             if (recipe === null || typeof recipe !== 'object') {
                 throw new Error(`[Filer] Recipe ${group.name}[${index}] is not an object`);
             }
-            const entry = recipe as { $type$?: unknown; name?: unknown; rule?: unknown };
+            const entry = recipe as {$type$?: unknown; name?: unknown; rule?: unknown};
             if (entry.$type$ !== 'Recipe') {
                 throw new Error(`[Filer] Recipe ${group.name}[${index}] has invalid $type$`);
             }
@@ -102,21 +155,31 @@ export function getFilerRuntimeReverseMaps(): Map<string, Set<string>> {
         ReverseMapsStable,
         ReverseMapsExperimental,
         TrustCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
+        PersonalTrustReverseMaps as unknown as Iterable<[string, Set<string>]>,
+        RoleTrustReverseMaps as unknown as Iterable<[string, Set<string>]>,
+        HealthClinicalReverseMaps as unknown as Iterable<[string, Set<string>]>,
+        TagCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
         DeviceCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
         AssemblyCoreReverseMaps as unknown as Iterable<[string, Set<string>]>,
-        filerHostReverseMaps as unknown as Iterable<[string, Set<string>]>
+        filerHostReverseMaps as unknown as Iterable<[string, Set<string>]>,
+        GLUE_FEED_REVERSE_MAPS
     );
 }
 
 export function getFilerRuntimeReverseMapsForIdObjects(): Map<string, Set<string>> {
     return mergeReverseMaps(
         ReverseMapsForIdObjectsStable,
-        ReverseMapsForIdObjectsExperimental
+        ReverseMapsForIdObjectsExperimental,
+        TrustCoreReverseMapsForIdObjects as unknown as Iterable<[string, Set<string>]>
     );
 }
 
 export function getFilerHistoryDeclarations(): readonly unknown[] {
-    return AssemblyReleaseHistoryDeclarations.filter(
-        declaration => declaration.objectType !== 'ReleaseState'
-    );
+    return [
+        ...AssemblyReleaseHistoryDeclarations.filter(
+            declaration => declaration.objectType !== 'ReleaseState'
+        ),
+        ...ConnectionPhoneBookHistoryDeclarations,
+        ...GlueAuthorityHistoryDeclarations
+    ];
 }

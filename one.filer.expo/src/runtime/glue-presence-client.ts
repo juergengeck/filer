@@ -75,6 +75,7 @@ export interface GlueIdentityEvidenceController {
     identityEvidenceExchange: PeerIdentityEvidenceExchange;
     authorizeKnownPersonKeys: KnownPersonKeysAuthority;
     setVerifiedAuthority(authority: VerifiedGlueAuthority): void;
+    getAuthorityPersonId(): string | null;
 }
 
 export interface GlueIdentityEvidenceOptions {
@@ -319,6 +320,9 @@ export function createGlueIdentityEvidenceController(
         authorizeKnownPersonKeys,
         setVerifiedAuthority(authority: VerifiedGlueAuthority) {
             verifiedAuthority = authority;
+        },
+        getAuthorityPersonId() {
+            return verifiedAuthority?.ownerId ?? null;
         }
     };
 }
@@ -378,6 +382,10 @@ export class GluePresenceClient {
 
     getStatus(): {status: GluePresenceStatus; error: string | null} {
         return {status: this.status, error: this.error};
+    }
+
+    getAuthorityPersonId(): string | null {
+        return this.authority?.ownerId ?? null;
     }
 
     async start(): Promise<void> {

@@ -43,9 +43,22 @@ async function importModel(extraStubs = {}) {
             export function hasNativeFilerHost() { return true; }
             export async function getFilerOneStorageUri() { return "file:///shared/one-storage"; }
             export async function clearFilerHostStorage() { globalThis.filerModelTestHostCalls.push("clear"); }
-            export async function startFilerHostProjection() {
+        `,
+        '@refinio/filer.expo/catalog-host': `
+            export async function startFilerCatalogHost() {
                 globalThis.filerModelTestHostCalls.push("start-projection");
-                return async () => { globalThis.filerModelTestHostCalls.push("close-projection"); };
+                const empty = {items: [], nodes: [], nodesByPath: new Map(), childrenByPath: new Map(), contents: new Map(), renderedBytesByPath: new Map()};
+                return {
+                    refresh: async () => empty,
+                    getCatalog: () => empty,
+                    subscribe: () => () => {},
+                    close: async () => { globalThis.filerModelTestHostCalls.push("close-projection"); }
+                };
+            }
+        `,
+        '@refinio/filer.expo/instance-migration': `
+            export async function ensureInstanceReverseMaps() {
+                return {migrated: false, migratedObjectTypes: [], migratedIdTypes: [], scannedObjects: 0, backfilledObjects: 0, writtenMaps: 0};
             }
         `,
         '@refinio/filer.expo/share-receiver': `
@@ -175,12 +188,20 @@ test('teardown drains visibility work before closing the projection and blocks q
             export const filerHostReverseMaps = [];
             export function hasNativeFilerHost() { return true; }
             export async function clearFilerHostStorage() {}
-            export async function startFilerHostProjection() {
+        `,
+        '@refinio/filer.expo/catalog-host': `
+            export async function startFilerCatalogHost() {
                 const fixture = globalThis.filerVisibilityFixture;
                 fixture.calls.push('start-projection');
                 fixture.markStarted();
                 await fixture.publication;
-                return async () => { fixture.calls.push('close-projection'); };
+                const empty = {items: [], nodes: [], nodesByPath: new Map(), childrenByPath: new Map(), contents: new Map(), renderedBytesByPath: new Map()};
+                return {
+                    refresh: async () => empty,
+                    getCatalog: () => empty,
+                    subscribe: () => () => {},
+                    close: async () => { fixture.calls.push('close-projection'); }
+                };
             }
         `
     });
@@ -200,7 +221,7 @@ test('teardown drains visibility work before closing the projection and blocks q
 });
 
 test('filer runtime recipes include Glue and Trust certificates needed for enrollment', async () => {
-    const {getFilerRuntimeRecipes} = await importBundled('../../src/runtime/filer-runtime-recipes.ts', {
+    const {getFilerRuntimeRecipes, getFilerRuntimeReverseMaps} = await importBundled('../../src/runtime/filer-runtime-recipes.ts', {
         '@refinio/filer.expo/native': `
             export async function hasNativeBonjour() { return false; }
             export async function startBonjourDiscovery() {}
@@ -218,6 +239,138 @@ test('filer runtime recipes include Glue and Trust certificates needed for enrol
     assert.ok(names.has('GlueAuthorityCertificate'), 'missing GlueAuthorityCertificate recipe');
     assert.ok(names.has('GlueInstanceAuthorization'), 'missing GlueInstanceAuthorization recipe');
     assert.ok(names.has('SubscriptionCertificate'), 'missing SubscriptionCertificate recipe');
+    assert.ok(names.has('GlueTrieSubtreeManifest'), 'missing GlueTrieSubtreeManifest recipe');
+    assert.ok(names.has('GlueFeedSyncState'), 'missing GlueFeedSyncState recipe');
+    assert.ok(names.has('GlueShareManifest'), 'missing GlueShareManifest recipe');
+    assert.ok(names.has('GlueDeviceDelegation'), 'missing GlueDeviceDelegation recipe');
+    assert.ok(names.has('DemandFilter'), 'missing DemandFilter recipe');
+    assert.ok(names.has('FilerObjectRoot'), 'missing FilerObjectRoot recipe');
+    assert.ok(names.has('ClinicalDataCertificate'), 'missing ClinicalDataCertificate recipe');
+    assert.ok(names.has('DirectCareEncounterCertificate'), 'missing DirectCareEncounterCertificate recipe');
+    assert.ok(names.has('SpasticityAssessment'), 'missing SpasticityAssessment recipe');
+    assert.ok(names.has('RolePolicy'), 'missing RolePolicy recipe');
+    assert.ok(names.has('RoleCertificateBundle'), 'missing RoleCertificateBundle recipe');
+    assert.ok(names.has('PersonalTrustAttestation'), 'missing PersonalTrustAttestation recipe');
+    assert.ok(names.has('IssuerKeyCertificateBundle'), 'missing IssuerKeyCertificateBundle recipe');
+    assert.ok(names.has('FlexibelRoleTrustState'), 'missing FlexibelRoleTrustState recipe');
+    assert.ok(names.has('FlexibelPersonalTrustState'), 'missing FlexibelPersonalTrustState recipe');
+    assert.ok(names.has('FlexibelProfileState'), 'missing FlexibelProfileState recipe');
+    assert.ok(names.has('TherapyGoalAssessment'), 'missing TherapyGoalAssessment recipe');
+    assert.ok(names.has('PhysioDocumentation'), 'missing PhysioDocumentation recipe');
+    const reverseMaps = getFilerRuntimeReverseMaps();
+    assert.ok(
+        reverseMaps.get('GlueTrieSubtreeManifest')?.has('owner'),
+        'missing GlueTrieSubtreeManifest owner reverse map'
+    );
+    assert.ok(
+        reverseMaps.get('ClinicalDataCertificate')?.has('subject'),
+        'missing ClinicalDataCertificate subject reverse map'
+    );
+    assert.ok(
+        reverseMaps.get('DirectCareEncounterCertificate')?.has('subject'),
+        'missing DirectCareEncounterCertificate subject reverse map'
+    );
+});
+
+test('installCatalogWatchers scopes native /Files refreshes to Files changes and emits scoped invalidations for other roots', async () => {
+    let versionedListener;
+    let chumBatchListener;
+    const ownerId = '11'.repeat(32);
+    const altId = '22'.repeat(32);
+
+    const {default: Model} = await importModel({
+        '@refinio/one.core/lib/storage-versioned-objects.js': `
+            export const onVersionedObj = {
+                addListener(fn) {
+                    globalThis.__watcherTestVersioned = fn;
+                    return () => {};
+                }
+            };
+            export async function getIdObject() { return {$type$: 'Person', email: 'owner@example.com'}; }
+            export async function getObjectByIdHash() { throw new Error('unused'); }
+            export async function storeVersionedObject() { throw new Error('unused'); }
+            export async function storeIdObject() { throw new Error('unused'); }
+        `,
+        '@refinio/one.core/lib/storage-unversioned-objects.js': `
+            export const onUnversionedObj = { addListener() { return () => {}; } };
+            export async function getObject() { throw new Error('unused'); }
+            export async function storeUnversionedObject() { throw new Error('unused'); }
+        `,
+        '@refinio/one.core/lib/chum-sync.js': `
+            export const onChumExactRootImported = { addListener() { return () => {}; } };
+            export const onChumObjectImported = { addListener() { return () => {}; } };
+            export const onChumImportBatch = {
+                addListener(fn) {
+                    globalThis.__watcherTestChumBatch = fn;
+                    return () => {};
+                }
+            };
+        `
+    });
+    try {
+        const model = new Model({storageDirectory: 'test-storage'});
+        let filesHostRefreshes = 0;
+        const invalidated = [];
+        model.onPathInvalidated.listen(prefix => {
+            invalidated.push(prefix);
+        });
+        model.catalogHost = {
+            refresh: async () => {
+                filesHostRefreshes += 1;
+                return {items: [], nodes: [], nodesByPath: new Map(), childrenByPath: new Map(), contents: new Map(), renderedBytesByPath: new Map()};
+            }
+        };
+        const fakeLeute = {
+            onUpdated: () => () => {},
+            me: async () => ({alternateIdentities: async () => [altId]})
+        };
+        const fakeChannelManager = {onUpdated: () => () => {}};
+        model.installCatalogWatchers(ownerId, fakeLeute, fakeChannelManager);
+        await new Promise(resolve => setImmediate(resolve));
+
+        versionedListener = globalThis.__watcherTestVersioned;
+        chumBatchListener = globalThis.__watcherTestChumBatch;
+
+        const flush = () => new Promise(resolve => setImmediate(resolve));
+
+        // Own mobile catalog head write must NOT self-trigger a refresh or invalidation.
+        versionedListener({obj: {$type$: 'FilerProjectionHead', namespace: 'filer-mobile-catalog'}});
+        await flush();
+        assert.equal(filesHostRefreshes, 0);
+        assert.deepEqual(invalidated, []);
+
+        // External accepted share head write MUST invalidate /Files and refresh the native /Files projection.
+        versionedListener({obj: {$type$: 'FilerProjectionHead', namespace: 'filer-shares'}});
+        await flush();
+        assert.equal(filesHostRefreshes, 1);
+        assert.deepEqual(invalidated, ['/Files']);
+
+        // A CHUM batch of 15 clinical objects on an enrolled alternate identity invalidates /Gesundheit
+        // ONCE and must NOT trigger a native /Files catalog rebuild.
+        chumBatchListener({
+            localPersonId: altId,
+            batch: {
+                imported: Array.from({length: 15}, (_, i) => ({
+                    kind: 'object',
+                    type: i % 2 === 0 ? 'ClinicalDataCertificate' : 'Signature',
+                    hash: String(i).padStart(64, '0')
+                }))
+            }
+        });
+        await flush();
+        assert.equal(filesHostRefreshes, 1);
+        assert.deepEqual(invalidated, ['/Files', '/Gesundheit']);
+
+        // Contact and chat mutations invalidate only their own roots without rebuilding /Files.
+        versionedListener({obj: {$type$: 'Profile'}});
+        versionedListener({obj: {$type$: 'Topic'}});
+        await flush();
+        assert.equal(filesHostRefreshes, 1);
+        assert.deepEqual(invalidated, ['/Files', '/Gesundheit', '/contacts', '/Chats']);
+    } finally {
+        delete globalThis.__watcherTestVersioned;
+        delete globalThis.__watcherTestChumBatch;
+    }
 });
 
 test('loginWithGlueEnrollment validates receipt keys, registers identity keys, and awaits init', async t => {
@@ -308,4 +461,233 @@ test('login rolls back MultiUser session if post-login init fails', async () => 
     await assert.rejects(() => model.login('user@glue.one', 'secret', 'inst'), /startup failed/);
     assert.deepEqual(calls, ['one.login', 'init', 'one.logout']);
     assert.equal(model.one.authState.currentState, 'logged_out');
+});
+
+test('acceptInvitation adds canonical patient identity to local Someone and runs scoped acceptDeviceEnrollment', async () => {
+    const {default: Model} = await importModel();
+    const model = new Model({storageDirectory: 'test-storage'});
+    const ownerId = '11'.repeat(32);
+    const patientId = '9a36efd3cf2043161603d7dd5caf890148b6660b3e5e3c2a7f82ddad671db586';
+    const routePublicKey = '329417fc28fab1cc2b737b26beecd894235ce8a3aff9f71ad3fbaccf2385c269';
+    Object.defineProperty(model, 'ownerId', {get: () => ownerId});
+
+    const events = [];
+    const mismatchVerdicts = [];
+    const pairing = {
+        onKeyMismatch: undefined,
+        connectUsingInvitation: async () => {
+            events.push('connectUsingInvitation');
+        },
+        acceptDeviceEnrollment: async (inv, expectedOwner) => {
+            events.push(['acceptDeviceEnrollment', inv.token, expectedOwner]);
+            const handler = pairing.onKeyMismatch;
+            assert.equal(typeof handler, 'function');
+            mismatchVerdicts.push(await handler(patientId, 'changed', routePublicKey, 'cc'.repeat(32), {
+                initiatedLocally: true,
+                pairingToken: 'enroll-token',
+                pairingMode: 'primed'
+            }));
+            mismatchVerdicts.push(await handler('22'.repeat(32), 'changed', routePublicKey, 'cc'.repeat(32), {
+                initiatedLocally: true,
+                pairingToken: 'enroll-token',
+                pairingMode: 'primed'
+            }));
+            mismatchVerdicts.push(await handler(patientId, 'changed', 'dd'.repeat(32), 'cc'.repeat(32), {
+                initiatedLocally: true,
+                pairingToken: 'enroll-token',
+                pairingMode: 'primed'
+            }));
+            mismatchVerdicts.push(await handler(patientId, 'changed', routePublicKey, 'cc'.repeat(32), {
+                initiatedLocally: false,
+                pairingToken: 'enroll-token',
+                pairingMode: 'primed'
+            }));
+        }
+    };
+    model.leute = {
+        me: async () => ({
+            managesIdentity: id => id === ownerId
+        }),
+        ensureCompleteIdentityForMyself: async (email, options) => {
+            events.push(['ensureCompleteIdentityForMyself', email, options]);
+            return {personId: patientId, instanceId: '33'.repeat(32), profile: {}, addedToMe: true};
+        }
+    };
+    model.connections = {
+        pairing,
+        refreshConnectionRoutes: async () => {
+            events.push('refreshConnectionRoutes');
+        }
+    };
+
+    const payload = {
+        token: 'enroll-token',
+        publicKey: routePublicKey,
+        url: 'wss://trust.heiner.one/comm',
+        pairingProtocolVersion: 2,
+        pairingMode: 'primed',
+        identityRelation: 'device-enrollment',
+        deviceEnrollmentPersonId: patientId,
+        mode: 'IoM'
+    };
+    const url =
+        `https://flexibel.one/invites/inviteDevice?invited=true&connectionMode=primed` +
+        `&fe=p1%40flexibel.one&fio=${patientId}&fdi=${patientId}&fn=p1` +
+        `#${encodeURIComponent(JSON.stringify(payload))}`;
+
+    const result = await model.acceptInvitation(url);
+    assert.deepEqual(result, {enrolledPersonId: patientId, addedIdentity: true});
+    assert.deepEqual(events, [
+        ['ensureCompleteIdentityForMyself', 'p1@flexibel.one', {expectedPersonId: patientId, displayName: 'p1'}],
+        'refreshConnectionRoutes',
+        ['acceptDeviceEnrollment', 'enroll-token', patientId]
+    ]);
+    assert.deepEqual(mismatchVerdicts, [true, false, false, false]);
+    assert.equal(pairing.onKeyMismatch, undefined);
+});
+
+test('acceptInvitation fails fast when canonical device-enrollment invite lacks fe email for unknown person', async () => {
+    const {default: Model} = await importModel();
+    const model = new Model({storageDirectory: 'test-storage'});
+    const ownerId = '11'.repeat(32);
+    const patientId = '9a36efd3cf2043161603d7dd5caf890148b6660b3e5e3c2a7f82ddad671db586';
+    Object.defineProperty(model, 'ownerId', {get: () => ownerId});
+
+    model.leute = {
+        me: async () => ({
+            managesIdentity: id => id === ownerId
+        }),
+        ensureCompleteIdentityForMyself: async () => {
+            throw new Error('should not be called');
+        }
+    };
+    model.connections = {
+        pairing: {
+            acceptDeviceEnrollment: async () => {
+                throw new Error('should not be called');
+            }
+        },
+        refreshConnectionRoutes: async () => {}
+    };
+
+    const payload = {
+        token: 'enroll-token',
+        publicKey: '32'.repeat(32),
+        url: 'wss://trust.heiner.one/comm',
+        pairingProtocolVersion: 2,
+        pairingMode: 'primed',
+        identityRelation: 'device-enrollment',
+        deviceEnrollmentPersonId: patientId,
+        mode: 'IoM'
+    };
+    await assert.rejects(
+        () => model.acceptInvitation(JSON.stringify(payload)),
+        /requires the canonical email \(fe\)/
+    );
+});
+
+test('acceptInvitation rejects concurrent duplicate calls instead of dialing the same token twice', async () => {
+    const {default: Model} = await importModel();
+    const model = new Model({storageDirectory: 'test-storage'});
+    const ownerId = '11'.repeat(32);
+    Object.defineProperty(model, 'ownerId', {get: () => ownerId});
+
+    let releaseFirst;
+    const firstEntered = new Promise(resolve => {
+        releaseFirst = resolve;
+    });
+    let resolvePairing;
+    const pairingPending = new Promise(resolve => {
+        resolvePairing = resolve;
+    });
+    let dialCount = 0;
+
+    model.leute = {};
+    model.connections = {
+        pairing: {
+            connectUsingInvitation: async () => {
+                dialCount += 1;
+                releaseFirst();
+                await pairingPending;
+            }
+        }
+    };
+
+    const raw = JSON.stringify({
+        token: 'dup-token',
+        publicKey: '32'.repeat(32),
+        url: 'wss://trust.heiner.one/comm'
+    });
+
+    const first = model.acceptInvitation(raw);
+    await firstEntered;
+    await assert.rejects(
+        () => model.acceptInvitation(raw),
+        /already being accepted/
+    );
+    assert.equal(dialCount, 1);
+
+    resolvePairing();
+    assert.deepEqual(await first, {addedIdentity: false});
+});
+
+test('acceptInvitation feeds pinned expectedRemotePersonPublicKey directly into acceptDeviceEnrollment without touching onKeyMismatch', async () => {
+    const {default: Model} = await importModel();
+    const model = new Model({storageDirectory: 'test-storage'});
+    const ownerId = '11'.repeat(32);
+    const patientId = '9a36efd3cf2043161603d7dd5caf890148b6660b3e5e3c2a7f82ddad671db586';
+    const inviterPersonKey = 'ab'.repeat(32);
+    Object.defineProperty(model, 'ownerId', {get: () => ownerId});
+
+    const sentinelHandler = async () => false;
+    let receivedOptions;
+    let handlerDuringCall;
+    const pairing = {
+        onKeyMismatch: sentinelHandler,
+        acceptDeviceEnrollment: async (_inv, _expectedOwner, options) => {
+            receivedOptions = options;
+            handlerDuringCall = pairing.onKeyMismatch;
+        }
+    };
+    model.leute = {
+        me: async () => ({
+            managesIdentity: id => id === ownerId
+        }),
+        ensureCompleteIdentityForMyself: async () => ({
+            personId: patientId,
+            instanceId: '33'.repeat(32),
+            profile: {},
+            addedToMe: true
+        })
+    };
+    model.connections = {
+        pairing,
+        refreshConnectionRoutes: async () => {}
+    };
+
+    const result = await model.acceptInvitation({
+        invitation: {
+            token: 'pinned-token',
+            publicKey: '32'.repeat(32),
+            url: 'wss://trust.heiner.one/comm',
+            pairingProtocolVersion: 2,
+            pairingMode: 'primed',
+            identityRelation: 'device-enrollment',
+            deviceEnrollmentPersonId: patientId,
+            mode: 'IoM'
+        },
+        email: 'p1@flexibel.one',
+        displayName: 'p1',
+        enrollmentPersonId: patientId,
+        expectedRemotePersonPublicKey: inviterPersonKey,
+        isDeviceEnrollment: true
+    });
+
+    assert.deepEqual(result, {enrolledPersonId: patientId, addedIdentity: true});
+    assert.deepEqual(receivedOptions, {
+        expectedRemotePersonId: patientId,
+        expectedRemotePersonPublicKey: inviterPersonKey
+    });
+    assert.equal(handlerDuringCall, sentinelHandler);
+    assert.equal(pairing.onKeyMismatch, sentinelHandler);
 });

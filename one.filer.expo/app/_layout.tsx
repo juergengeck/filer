@@ -198,6 +198,7 @@ function LoginScreen({
 function useAppInit() {
     const [model, setModel] = useState<Model | null>(null);
     const [initializing, setInitializing] = useState(true);
+    const [startupStatus, setStartupStatus] = useState('Starting ONE Filer runtime...');
     const [authenticated, setAuthenticated] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [loginNotice, setLoginNotice] = useState<string | null>(null);
@@ -211,6 +212,12 @@ function useAppInit() {
 
     const attachModelListeners = useCallback((target: Model) => {
         modelUnsubRef.current?.();
+        if (target.startupStatus && mountedRef.current) {
+            setStartupStatus(target.startupStatus);
+        }
+        const offStatus = target.onStartupStatus?.(status => {
+            if (mountedRef.current) setStartupStatus(status);
+        });
         const offReady = target.onOneModelsReady(() => {
             if (mountedRef.current && !deferAuthTransition.current) setAuthenticated(true);
         });
@@ -218,6 +225,7 @@ function useAppInit() {
             if (mountedRef.current) setAuthenticated(false);
         });
         modelUnsubRef.current = () => {
+            offStatus?.();
             offReady();
             offLogout();
         };
@@ -360,6 +368,7 @@ function useAppInit() {
     return {
         model,
         initializing,
+        startupStatus,
         authenticated,
         error,
         loginNotice,
@@ -375,6 +384,7 @@ export default function RootLayout() {
     const {
         model,
         initializing,
+        startupStatus,
         authenticated,
         error,
         loginNotice,
@@ -424,7 +434,7 @@ export default function RootLayout() {
                 gap: 16
             }}>
                 <ActivityIndicator size="large" color={palette.accent} />
-                <Text style={{color: palette.textMuted, fontSize: 15}}>Starting ONE Filer runtime...</Text>
+                <Text style={{color: palette.textMuted, fontSize: 15}}>{startupStatus}</Text>
             </View>
         );
     }

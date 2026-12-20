@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 import {
     ActivityIndicator,
     Pressable,
@@ -10,10 +10,9 @@ import {
     TextInput,
     View
 } from 'react-native';
-import type {Invitation} from '@refinio/one.models/lib/misc/ConnectionEstablishment/PairingManager.js';
-import type {PairingIdentityRelation} from '@refinio/one.models/lib/misc/ConnectionEstablishment/PairingManager.js';
-import type {Person} from '@refinio/one.core/lib/recipes.js';
-import type {SHA256IdHash} from '@refinio/one.core/lib/util/type-checks.js';
+import {QrCode, Smartphone} from 'lucide-react-native';
+import {InvitationQrScannerModal} from '../../ios-ui/components/InvitationQrScannerModal';
+import {PersonDetailCard} from '../../ios-ui/components/PersonDetailCard';
 import {useModel} from '../../ios-ui/hooks/ModelContext';
 import {useDiscoveredDevices} from '../../ios-ui/hooks/useDiscoveredDevices';
 import {usePairedPeers} from '../../ios-ui/hooks/usePairedPeers';
@@ -22,15 +21,15 @@ import type {
     DiscoveryDiagnostics
 } from '../../src/runtime/device-discovery';
 import {
-    formatInvitationUrl,
-    parseInvitationInput,
-    type InvitationMode
+    parseInvitationEnvelope,
+    type InvitationMode,
+    type ParsedInvitationEnvelope
 } from '../../src/runtime/invitation-codec';
 import {palette} from '../../src/theme';
 
-const MODES: Array<{mode: InvitationMode; label: string; relation: PairingIdentityRelation}> = [
-    {mode: 'IoM', label: 'This person', relation: 'same-person'},
-    {mode: 'IoP', label: 'Partner', relation: 'distinct-person'}
+const MODES: Array<{mode: InvitationMode; label: string}> = [
+    {mode: 'IoM', label: 'This person'},
+    {mode: 'IoP', label: 'Partner'}
 ];
 
 function formatDiscoverySummary(diagnostics: DiscoveryDiagnostics): string {
@@ -71,10 +70,9 @@ function formatDeviceSubtitle(device: DiscoveredDeviceView): string {
     if (device.address) {
         parts.push(device.port ? `${device.address}:${device.port}` : device.address);
     } else if (device.sources.includes('glue')) {
-        parts.push('relay');
+        parts.push('glue.one relay');
     }
-    parts.push(`${device.deviceId.slice(0, 12)}…`);
-    return parts.join(' · ');
+    return parts.join(' · ') || 'Nearby device';
 }
 
 function formatOwnerLabel(ownerName?: string, ownerEmail?: string): string | null {
@@ -84,7 +82,7 @@ function formatOwnerLabel(ownerName?: string, ownerEmail?: string): string | nul
 
 export default function DevicesTab() {
     const model = useModel();
-    const {peers, loading, refresh} = usePairedPeers(model);
+    const {peers, ownIdentities, loading, refresh} = usePairedPeers(model);
     const {
         discovered,
         diagnostics,
@@ -96,13 +94,13 @@ export default function DevicesTab() {
     const [mode, setMode] = useState<InvitationMode>('IoM');
     const [invitation, setInvitation] = useState<string | null>(null);
     const [invitationInput, setInvitationInput] = useState('');
+    const [scannerOpen, setScannerOpen] = useState(false);
     const [busy, setBusy] = useState(false);
     const [connectingId, setConnectingId] = useState<string | null>(null);
     const [togglingDiscovery, setTogglingDiscovery] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
-
-    const myPersonId = () => model.ownerId as SHA256IdHash<Person> | undefined;
+    const acceptInFlightRef = useRef(false);
 
     const refreshAll = async () => {
         setError(null);
@@ -145,13 +143,8 @@ export default function DevicesTab() {
         setError(null);
         setNotice(null);
         try {
-            const relation = MODES.find(entry => entry.mode === mode)?.relation ?? 'same-person';
-            const created: Invitation = await model.connections.pairing.createInvitation(
-                myPersonId(),
-                undefined,
-                {identityRelation: relation}
-            );
-            setInvitation(formatInvitationUrl(created, mode));
+            const url = await model.createInvitationUrl(mode);
+            setInvitation(url);
             setNotice('Share this invitation URL with the other device, then accept it there.');
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -169,33 +162,60 @@ export default function DevicesTab() {
         }
     };
 
-    const acceptInvitation = async () => {
+    const acceptParsedInvitation = async (
+        envelope: ParsedInvitationEnvelope,
+        clearInputOnSuccess: boolean
+    ) => {
+        if (acceptInFlightRef.current) return;
         if (!model.connections) {
             setError('Connections are not ready yet.');
             return;
         }
+        acceptInFlightRef.current = true;
         setBusy(true);
         setError(null);
         setNotice(null);
         try {
-            const parsed = parseInvitationInput(invitationInput);
-            await model.connections.pairing.connectUsingInvitation(parsed, myPersonId());
-            setInvitationInput('');
-            setNotice('Pairing started. Watch the peer list for the new device.');
+            const result = await model.acceptInvitation(envelope);
+            if (clearInputOnSuccess) setInvitationInput('');
+            setNotice(
+                result.addedIdentity
+                    ? 'Canonical identity added to this device and pairing started.'
+                    : 'Pairing started. Watch the peer list for the new device.'
+            );
             await refresh();
         } catch (err) {
+            setNotice(null);
             setError(err instanceof Error ? err.message : String(err));
         } finally {
+            acceptInFlightRef.current = false;
             setBusy(false);
         }
+    };
+
+    const acceptPastedInvitation = async () => {
+        let envelope: ParsedInvitationEnvelope;
+        try {
+            envelope = parseInvitationEnvelope(invitationInput);
+        } catch (err) {
+            setNotice(null);
+            setError(err instanceof Error ? err.message : String(err));
+            return;
+        }
+        await acceptParsedInvitation(envelope, true);
+    };
+
+    const handleScannedInvitation = (envelope: ParsedInvitationEnvelope) => {
+        setScannerOpen(false);
+        void acceptParsedInvitation(envelope, false);
     };
 
     const otherOwnDevices = ownDevices.filter(device => !device.isCurrentDevice);
 
     return (
         <ScrollView
-            style={{flex: 1, backgroundColor: palette.surface}}
-            contentContainerStyle={{padding: 16, gap: 16}}
+            style={{flex: 1, backgroundColor: palette.surfaceSubtle}}
+            contentContainerStyle={{padding: 16, gap: 18, paddingBottom: 32}}
             refreshControl={
                 <RefreshControl refreshing={loading} onRefresh={() => void refreshAll()} />
             }>
@@ -259,9 +279,9 @@ export default function DevicesTab() {
                                 style={{
                                     borderWidth: 1,
                                     borderColor: palette.border,
-                                    borderRadius: 12,
-                                    padding: 12,
-                                    backgroundColor: palette.surfaceMuted,
+                                    borderRadius: 14,
+                                    padding: 13,
+                                    backgroundColor: palette.surface,
                                     flexDirection: 'row',
                                     alignItems: 'center',
                                     justifyContent: 'space-between',
@@ -370,13 +390,29 @@ export default function DevicesTab() {
                 </Text>
                 {loading ? (
                     <ActivityIndicator color={palette.accent} />
-                ) : peers.length === 0 && otherOwnDevices.length === 0 ? (
+                ) : peers.length === 0 && otherOwnDevices.length === 0 && ownIdentities.length === 0 ? (
                     <Text style={{fontSize: 14, color: palette.textMuted}}>
                         No paired devices yet. Connect a discovered device above, or create an
                         invitation below and accept it on your other device.
                     </Text>
                 ) : (
                     <>
+                        {ownIdentities.map(identity => (
+                            <PersonDetailCard
+                                key={`own-identity:${identity.id}`}
+                                compact
+                                person={{
+                                    displayName: identity.name,
+                                    ...(identity.email ? {email: identity.email} : {}),
+                                    personId: identity.id,
+                                    relationship: 'This person',
+                                    isConnected: identity.devices.some(d => d.isConnected),
+                                    connectedDeviceCount: identity.devices.filter(d => d.isConnected).length,
+                                    endpointCount: identity.endpoints,
+                                    devices: identity.devices
+                                }}
+                            />
+                        ))}
                         {otherOwnDevices.map(device => {
                             const meta = [
                                 'This person',
@@ -391,100 +427,55 @@ export default function DevicesTab() {
                                     style={{
                                         borderWidth: 1,
                                         borderColor: palette.border,
-                                        borderRadius: 12,
-                                        padding: 12,
-                                        backgroundColor: palette.surfaceMuted,
-                                        gap: 4
+                                        borderRadius: 14,
+                                        padding: 13,
+                                        backgroundColor: palette.surface,
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 12
                                     }}>
-                                    <Text style={{fontSize: 15, fontWeight: '600', color: palette.text}}>
-                                        {device.name}
-                                    </Text>
-                                    <Text style={{fontSize: 12, color: palette.textMuted}}>
-                                        {meta.join(' · ')}
-                                    </Text>
-                                    {device.transports && device.transports.length > 0 ? (
-                                        <Text style={{fontSize: 11, color: palette.textMuted}}>
-                                            Transports: {device.transports.join(', ')}
+                                    <View
+                                        style={{
+                                            width: 40,
+                                            height: 40,
+                                            borderRadius: 20,
+                                            backgroundColor: palette.accentSoft,
+                                            alignItems: 'center',
+                                            justifyContent: 'center'
+                                        }}>
+                                        <Smartphone size={18} color={palette.accent} />
+                                    </View>
+                                    <View style={{flex: 1, gap: 3}}>
+                                        <Text style={{fontSize: 15, fontWeight: '700', color: palette.text}}>
+                                            {device.name}
                                         </Text>
-                                    ) : null}
-                                    {device.capabilities && device.capabilities.length > 0 ? (
-                                        <Text style={{fontSize: 11, color: palette.textMuted}}>
-                                            Services: {device.capabilities.join(', ')}
+                                        <Text style={{fontSize: 12, color: palette.textMuted}}>
+                                            {meta.join(' · ')}
                                         </Text>
-                                    ) : null}
+                                        {device.transports && device.transports.length > 0 ? (
+                                            <Text style={{fontSize: 11, color: palette.textMuted}}>
+                                                Transports: {device.transports.join(', ')}
+                                            </Text>
+                                        ) : null}
+                                    </View>
                                 </View>
                             );
                         })}
                         {peers.map(peer => (
-                            <View
+                            <PersonDetailCard
                                 key={peer.id}
-                                style={{
-                                    borderWidth: 1,
-                                    borderColor: palette.border,
-                                    borderRadius: 12,
-                                    padding: 12,
-                                    backgroundColor: palette.surfaceMuted,
-                                    gap: 6
-                                }}>
-                                <View style={{flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6}}>
-                                    <Text style={{fontSize: 15, fontWeight: '600', color: palette.text}}>
-                                        {peer.name}
-                                    </Text>
-                                    {peer.isTrusted ? (
-                                        <View style={{
-                                            borderRadius: 999,
-                                            borderWidth: 1,
-                                            borderColor: palette.accent,
-                                            paddingHorizontal: 8,
-                                            paddingVertical: 2
-                                        }}>
-                                            <Text style={{fontSize: 11, fontWeight: '600', color: palette.accent}}>
-                                                Trusted IoP
-                                            </Text>
-                                        </View>
-                                    ) : null}
-                                </View>
-                                <Text style={{fontSize: 12, color: palette.textMuted}}>
-                                    {peer.email ? `${peer.email} · ` : ''}{peer.id.slice(0, 16)}… · {peer.endpoints} endpoints
-                                </Text>
-                                {peer.devices.map(device => {
-                                    const contextParts = [
-                                        device.os ?? device.platform,
-                                        device.deviceModel,
-                                        device.app,
-                                        device.isConnected ? 'connected' : undefined
-                                    ].filter(Boolean);
-                                    return (
-                                        <View
-                                            key={`${peer.id}:${device.instanceId}`}
-                                            style={{
-                                                borderTopWidth: 1,
-                                                borderTopColor: palette.border,
-                                                paddingTop: 6,
-                                                gap: 2
-                                            }}>
-                                            <Text style={{fontSize: 13, fontWeight: '600', color: palette.text}}>
-                                                {device.name}
-                                            </Text>
-                                            {contextParts.length > 0 ? (
-                                                <Text style={{fontSize: 12, color: palette.textMuted}}>
-                                                    {contextParts.join(' · ')}
-                                                </Text>
-                                            ) : null}
-                                            {device.transports.length > 0 ? (
-                                                <Text style={{fontSize: 11, color: palette.textMuted}}>
-                                                    Transports: {device.transports.join(', ')}
-                                                </Text>
-                                            ) : null}
-                                            {device.services.length > 0 ? (
-                                                <Text style={{fontSize: 11, color: palette.textMuted}}>
-                                                    Services: {device.services.join(', ')}
-                                                </Text>
-                                            ) : null}
-                                        </View>
-                                    );
-                                })}
-                            </View>
+                                compact
+                                person={{
+                                    displayName: peer.name,
+                                    ...(peer.email ? {email: peer.email} : {}),
+                                    personId: peer.id,
+                                    relationship: peer.isTrusted ? 'Trusted peer' : 'Contact',
+                                    isConnected: peer.devices.some(d => d.isConnected),
+                                    connectedDeviceCount: peer.devices.filter(d => d.isConnected).length,
+                                    endpointCount: peer.endpoints,
+                                    devices: peer.devices
+                                }}
+                            />
                         ))}
                     </>
                 )}
@@ -576,6 +567,30 @@ export default function DevicesTab() {
                 <Text style={{fontSize: 13, fontWeight: '600', color: palette.textMuted}}>
                     Accept an invitation
                 </Text>
+                <Pressable
+                    testID="devices-invitation-scan-qr"
+                    accessibilityRole="button"
+                    onPress={() => {
+                        setError(null);
+                        setNotice(null);
+                        setScannerOpen(true);
+                    }}
+                    disabled={busy}
+                    style={{
+                        borderRadius: 16,
+                        backgroundColor: palette.accent,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        minHeight: 52,
+                        opacity: busy ? 0.6 : 1
+                    }}>
+                    <QrCode color="#ffffff" size={20} />
+                    <Text style={{color: '#ffffff', fontSize: 16, fontWeight: '700'}}>
+                        Scan QR code
+                    </Text>
+                </Pressable>
                 <TextInput
                     testID="devices-invitation-input"
                     accessibilityLabel="Invitation"
@@ -592,6 +607,8 @@ export default function DevicesTab() {
                         paddingVertical: 10,
                         fontSize: 13,
                         minHeight: 96,
+                        maxHeight: 140,
+                        textAlignVertical: 'top',
                         color: palette.text,
                         backgroundColor: palette.surfaceMuted
                     }}
@@ -599,7 +616,7 @@ export default function DevicesTab() {
                 <Pressable
                     testID="devices-invitation-accept"
                     accessibilityRole="button"
-                    onPress={() => void acceptInvitation()}
+                    onPress={() => void acceptPastedInvitation()}
                     disabled={busy || invitationInput.trim().length === 0}
                     style={{
                         borderRadius: 16,
@@ -618,6 +635,13 @@ export default function DevicesTab() {
 
             {error ? <Text style={{fontSize: 13, color: palette.danger}}>{error}</Text> : null}
             {notice ? <Text style={{fontSize: 13, color: palette.textMuted}}>{notice}</Text> : null}
+
+            {scannerOpen ? (
+                <InvitationQrScannerModal
+                    onClose={() => setScannerOpen(false)}
+                    onScanned={handleScannedInvitation}
+                />
+            ) : null}
         </ScrollView>
     );
 }

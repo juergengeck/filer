@@ -1,4 +1,6 @@
 import MultiUser from '@refinio/one.models/lib/models/Authenticator/MultiUser.js';
+import ChannelManager from '@refinio/one.models/lib/models/ChannelManager.js';
+import TopicModel from '@refinio/one.models/lib/models/Chat/TopicModel.js';
 import LeuteModel from '@refinio/one.models/lib/models/Leute/LeuteModel.js';
 import ConnectionsModel from '@refinio/one.models/lib/models/ConnectionsModel.js';
 import {OEvent} from '@refinio/one.models/lib/misc/OEvent.js';
@@ -7,9 +9,18 @@ import {
     getInstanceOwnerEmail,
     getInstanceOwnerIdHash
 } from '@refinio/one.core/lib/instance.js';
+import {
+    onChumExactRootImported,
+    onChumImportBatch
+} from '@refinio/one.core/lib/chum-sync.js';
 import type {Instance, Person} from '@refinio/one.core/lib/recipes.js';
-import {getIdObject} from '@refinio/one.core/lib/storage-versioned-objects.js';
-import type {SHA256IdHash} from '@refinio/one.core/lib/util/type-checks.js';
+import {getObject, onUnversionedObj} from '@refinio/one.core/lib/storage-unversioned-objects.js';
+import {getIdObject, onVersionedObj} from '@refinio/one.core/lib/storage-versioned-objects.js';
+import {storeArrayBufferAsBlob} from '@refinio/one.core/lib/storage-blob.js';
+import {calculateIdHashOfObj} from '@refinio/one.core/lib/util/object.js';
+import type {SHA256Hash, SHA256IdHash} from '@refinio/one.core/lib/util/type-checks.js';
+import type {Signature} from '@refinio/one.models/lib/recipes/SignatureRecipes.js';
+import type {AssemblyReleasePlan} from '@refinio/assembly.core';
 import {
     DEVICE_SUPPLY_DOMAIN,
     formatRuntimeOsLabel,
@@ -26,6 +37,8 @@ import {DEFAULT_DEVICE_SETTINGS, registerDeviceSettings} from '@refinio/settings
 import {
     decodeFilerFolderModes,
     FILER_FOLDER_SETTINGS_MODULE,
+    FilesFileSystem,
+    isMissingSharePin,
     registerFilerFolderSettings,
     type FilerFolderModes
 } from '@refinio/filer.core';
@@ -37,9 +50,22 @@ import {
 } from '@refinio/filer.expo/share-receiver';
 import {
     clearFilerHostStorage,
-    hasNativeFilerHost,
-    startFilerHostProjection
+    hasNativeFilerHost
 } from '@refinio/filer.expo/host';
+import {
+    startFilerCatalogHost,
+    type FilerCatalogHost
+} from '@refinio/filer.expo/catalog-host';
+import {ensureInstanceReverseMaps} from '@refinio/filer.expo/instance-migration';
+import {
+    MOBILE_CATALOG_NAMESPACE,
+    type MobileCatalog
+} from '@refinio/filer.expo/surface-projection';
+import {
+    loadVerifiedClinicalEvidenceRoot,
+    parseHealthClinicalViewSelection
+} from '@refinio/health.core/clinical-release';
+import {CLINICAL_DATA_TYPES} from '@refinio/health.core/recipes/ClinicalEvidenceRecipes.js';
 import {removeAllFilerDomains} from '@refinio/filer.expo/native';
 import {
     glueEnrollmentInstanceKeyPairs,
@@ -59,11 +85,53 @@ import {
 } from './glue-presence-client';
 import {filerHostPlatform} from './filer-platform';
 import {
+    formatInvitationUrl,
+    parseInvitationEnvelope,
+    type InvitationMode,
+    type ParsedInvitationEnvelope
+} from './invitation-codec';
+import {
     getFilerHistoryDeclarations,
     getFilerRuntimeRecipes,
     getFilerRuntimeReverseMaps,
     getFilerRuntimeReverseMapsForIdObjects
 } from './filer-runtime-recipes';
+import {
+    buildFilerFilesOnlyCatalog,
+    type MobileCatalogSources
+} from './mobile-catalog-sources';
+import {
+    MobileFilerReader,
+    type MobileFilerNode,
+    type MobileFilerRootPrefix
+} from './mobile-filer-reader';
+
+const FILES_VERSIONED_TYPES = new Set(['FilerFilesRoot']);
+const FILES_UNVERSIONED_TYPES = new Set(['FilerStoredEntry']);
+
+const CONTACTS_VERSIONED_TYPES = new Set(['Profile', 'Someone']);
+
+const CHATS_VERSIONED_TYPES = new Set([
+    'GlueShareManifest',
+    'Topic',
+    'ChannelInfo',
+    'Message',
+    'MessageInteraction'
+]);
+const CHATS_UNVERSIONED_TYPES = new Set([
+    'GlueTrieSubtreeManifest',
+    'ChatMessage',
+    'BlobDescriptor',
+    'ChatAttachment'
+]);
+
+const HEALTH_VERSIONED_TYPES = new Set(['BodyTemperature', 'WbcObservation']);
+const HEALTH_UNVERSIONED_TYPES = new Set<string>([
+    'Signature',
+    'ClinicalDataCertificate',
+    'DirectCareEncounterCertificate',
+    ...CLINICAL_DATA_TYPES
+]);
 
 const COMM_SERVER_URL_DEFAULT = 'wss://api.glue.one/comm';
 const GLUE_API_BASE_DEFAULT = 'https://api.glue.one';
@@ -81,16 +149,23 @@ export interface FilerModelOptions {
 export default class Model {
     public onOneModelsReady = new OEvent<() => void>();
     public onFolderModesChange = new OEvent<(modes: FilerFolderModes) => void>();
+    public onPathInvalidated = new OEvent<(prefix: MobileFilerRootPrefix) => void>();
+    public onStartupStatus = new OEvent<(status: string) => void>();
+    public startupStatus = 'Starting ONE Filer runtime...';
     public initialized = false;
 
     public readonly one: MultiUser;
     public leute: LeuteModel | null = null;
+    public channelManager: ChannelManager | null = null;
+    public topicModel: TopicModel | null = null;
     public connections: ConnectionsModel | null = null;
     public settingsPlan: SettingsPlan | null = null;
     public devicesPlan: DevicesPlan | null = null;
     public deviceSupply: FilerDeviceContextSupply | null = null;
     public deviceDiscovery: DeviceDiscoveryController | null = null;
     public folderModes: FilerFolderModes | null = null;
+    public ownedFiles: FilesFileSystem | null = null;
+    private unsubscribeRemoteFolderSettings: (() => void) | null = null;
 
     private readonly commServerUrl: string;
     private readonly glueApiBase: string;
@@ -101,6 +176,13 @@ export default class Model {
             : 'ONE Filer';
     private lastDiscoveryEnabled: boolean | null = null;
     private verifiedOwnerInfo = new Map<string, {ownerName?: string; ownerEmail?: string; trusted: boolean}>();
+    private managedLocalPersonIds = new Set<string>();
+    private observedGlueSubtreeHashes = new Set<string>();
+    private evidenceController: GlueIdentityEvidenceController | null = null;
+    private assemblyReleases: AssemblyReleasePlan | null = null;
+    private catalogWatchStops: Array<() => void> = [];
+    private catalogHost: FilerCatalogHost | null = null;
+    private readonly filerReader: MobileFilerReader;
     private unsubscribeLeuteSupply: (() => void) | null = null;
     private closeShareReceiver: (() => Promise<void>) | null = null;
     private closeHostProjection: (() => Promise<void>) | null = null;
@@ -108,6 +190,7 @@ export default class Model {
     private initInFlight: Promise<void> | null = null;
     private teardownInFlight: Promise<void> | null = null;
     private logoutInFlight: Promise<void> | null = null;
+    private acceptingInvitation = false;
     private pendingGlueEnrollment: GlueEnrollmentReceipt | null = null;
 
     get ownerId(): string | undefined {
@@ -116,6 +199,13 @@ export default class Model {
 
     get instanceId(): string | undefined {
         return getInstanceIdHash();
+    }
+
+    /** Verified glue.one presence infrastructure authority Person id, if resolved. */
+    getAuthorityPersonId(): string | null {
+        return this.deviceDiscovery?.getAuthorityPersonId()
+            ?? this.evidenceController?.getAuthorityPersonId()
+            ?? null;
     }
 
     constructor(options: FilerModelOptions) {
@@ -131,6 +221,7 @@ export default class Model {
         });
         this.one.onLogin(() => this.init());
         this.one.onLogout(() => this.teardown());
+        this.filerReader = new MobileFilerReader(() => this.getMobileFilerSources());
     }
 
     private async initAfterAuth(): Promise<void> {
@@ -205,6 +296,11 @@ export default class Model {
         return this.initInFlight;
     }
 
+    private setStartupStatus(status: string): void {
+        this.startupStatus = status;
+        this.onStartupStatus.emit(status);
+    }
+
     private async initInner(): Promise<void> {
         const owner = getInstanceOwnerIdHash();
         const instance = getInstanceIdHash();
@@ -217,17 +313,135 @@ export default class Model {
         // A partial startup must not leak the Leute stack or receiver
         // listeners: tear down and let the next login retry from clean state.
         try {
+            // Upgrade an existing quiescent Instance with any newly added
+            // runtime reverse-map definitions (and backfill already-stored
+            // objects for those types) before models or CHUM lanes start.
+            const migration = await ensureInstanceReverseMaps({
+                recipes: getFilerRuntimeRecipes() as never,
+                reverseMaps: getFilerRuntimeReverseMaps(),
+                reverseMapsForIdObjects: getFilerRuntimeReverseMapsForIdObjects(),
+                onProgress: status => this.setStartupStatus(status)
+            });
+            if (migration.migrated) {
+                console.info(
+                    `[Filer Migration] Migrated ${migration.migratedObjectTypes.length} object and ${migration.migratedIdTypes.length} ID reverse maps (scanned ${migration.scannedObjects}, backfilled ${migration.backfilledObjects}, wrote ${migration.writtenMaps} maps)`
+                );
+            }
+
+            this.setStartupStatus('Loading identities and chats...');
+            this.ownedFiles = new FilesFileSystem(ownerId);
+            await this.ownedFiles.init();
             await this.initSettings(instanceId, ownerId);
 
             const leute = new LeuteModel(this.commServerUrl);
             await leute.init();
             this.leute = leute;
 
-            // Install the share receiver before CHUM lanes start importing.
+            const channelManager = new ChannelManager(leute);
+            await channelManager.init();
+            this.channelManager = channelManager;
+
+            const topicModel = new TopicModel(channelManager, leute);
+            await topicModel.init();
+            this.topicModel = topicModel;
+
+            const resolveLocalIdentities = async (): Promise<SHA256IdHash<Person>[]> => {
+                const ids: SHA256IdHash<Person>[] = [ownerId];
+                const seen = new Set<string>([String(ownerId)]);
+                try {
+                    const me = await leute.me();
+                    for (const alt of await me.alternateIdentities()) {
+                        const key = String(alt);
+                        if (key && !seen.has(key)) {
+                            seen.add(key);
+                            ids.push(alt);
+                        }
+                    }
+                } catch {
+                    // Primary owner alone if Someone is not yet ready.
+                }
+                this.managedLocalPersonIds = seen;
+                return ids;
+            };
+            await resolveLocalIdentities();
+
+            // Install the share receiver before CHUM lanes start importing so
+            // both peer Files shares and multi-identity Flexibel/Edda clinical
+            // owner-view cuts are verified and accepted on arrival.
             const receiver = await startFilerShareReceiver(ownerId, () => ({
                 getPersonName: id => leute.getPersonName(id),
                 trust: leute.trust
-            }), {handlerIdPrefix: 'filer.expo.filer', logPrefix: '[Filer Share]'});
+            }), {
+                handlerIdPrefix: 'filer.expo.filer',
+                logPrefix: '[Filer Share]',
+                getLocalIdentities: resolveLocalIdentities,
+                extraSelections: [{
+                    id: 'accept-health-clinical-view',
+                    pinTypes: [
+                        'Signature',
+                        'Keys',
+                        'ClinicalDataCertificate',
+                        'DirectCareEncounterCertificate',
+                        ...CLINICAL_DATA_TYPES
+                    ],
+                    matches: selection => parseHealthClinicalViewSelection(selection.selection) !== undefined,
+                    admits: async (verified, localIds) => {
+                        const {object, assembly, signingKeys} = verified;
+                        if (object.$type$ !== 'GraphReleaseState' && object.$type$ !== 'GraphReleaseSelectionHead') {
+                            return false;
+                        }
+                        const parsed = parseHealthClinicalViewSelection(object.selection);
+                        if (!parsed) return false;
+                        const audience = String(object.audience);
+                        if (!localIds.has(audience)) return false;
+                        if (String(object.publisher) !== audience || String(assembly.signer) !== audience) {
+                            return false;
+                        }
+                        if (String(object.source) !== String(parsed.patientId)) {
+                            return false;
+                        }
+                        const keys = await getObject(signingKeys);
+                        return keys.$type$ === 'Keys' && String(keys.owner) === audience;
+                    },
+                    validateRoots: async (selection, roots, onMissing) => {
+                        const parsed = parseHealthClinicalViewSelection(selection.selection);
+                        if (!parsed) return false;
+                        let allValid = true;
+                        for (const root of roots) {
+                            let missingHash: SHA256Hash | null = null;
+                            const reader = async (hash: SHA256Hash) => {
+                                try {
+                                    return await getObject(hash as never);
+                                } catch (error) {
+                                    if (isMissingSharePin(error)) {
+                                        missingHash = hash;
+                                    }
+                                    throw error;
+                                }
+                            };
+                            try {
+                                await loadVerifiedClinicalEvidenceRoot(
+                                    root as SHA256Hash<Signature>,
+                                    parsed.patientId,
+                                    reader
+                                );
+                            } catch (error) {
+                                if (isMissingSharePin(error)) {
+                                    onMissing(missingHash ?? root);
+                                    allValid = false;
+                                    continue;
+                                }
+                                throw error;
+                            }
+                        }
+                        return allValid;
+                    },
+                    onAccepted: () => {
+                        this.invalidateFilerPath('/Gesundheit');
+                    }
+                }]
+            });
+            this.assemblyReleases = receiver.releases;
             this.closeShareReceiver = () => receiver.close();
 
             const evidenceController = createGlueIdentityEvidenceController({
@@ -235,7 +449,9 @@ export default class Model {
                 instanceId,
                 trustedAuthorityRootPublicKeys: appConfig.expo.extra.glueAuthorityRootPublicKeys
             });
+            this.evidenceController = evidenceController;
 
+            this.setStartupStatus('Starting peer sync...');
             const connections = new ConnectionsModel(leute, {
                 commServerUrl: this.commServerUrl,
                 publicCommServerUrl: this.commServerUrl,
@@ -261,32 +477,212 @@ export default class Model {
                 evidenceController
             );
 
-            // A persisted `hidden` mode must not flash the domain: skip the
-            // initial publish and let the visibility sync own the projection.
-            if (this.folderModes?.files !== 'hidden') {
-                this.closeHostProjection = await startFilerHostProjection(ownerId, instanceId, {
-                    displayName: await this.resolveDomainDisplayName(),
-                    keepDomainRegisteredWhenEmpty: true
-                });
-            } else if (hasNativeFilerHost(filerHostPlatform)) {
-                await removeAllFilerDomains();
-            }
+            this.installCatalogWatchers(ownerId, leute, channelManager);
 
             this.initialized = true;
+            this.setStartupStatus('Ready');
             this.onOneModelsReady.emit();
-            await this.syncProjectionWithFolderModes();
+
+            // Project /Files into the native File Provider strictly in the
+            // background so app startup never blocks on SQLite or catalog work.
+            if (hasNativeFilerHost(filerHostPlatform)) {
+                void this.syncProjectionWithFolderModes();
+            }
         } catch (error) {
             await this.teardown();
             throw error;
         }
     }
 
+    private installCatalogWatchers(
+        ownerId: SHA256IdHash<Person>,
+        leute: LeuteModel,
+        channelManager: ChannelManager
+    ): void {
+        this.clearCatalogWatchers();
+        this.managedLocalPersonIds.add(String(ownerId));
+        const syncManagedIdentities = () => {
+            void leute.me()
+                .then(me => me.alternateIdentities())
+                .then(alts => {
+                    const next = new Set<string>([String(ownerId)]);
+                    for (const alt of alts) {
+                        if (alt) next.add(String(alt));
+                    }
+                    this.managedLocalPersonIds = next;
+                })
+                .catch(() => {
+                    this.managedLocalPersonIds.add(String(ownerId));
+                });
+        };
+        syncManagedIdentities();
+
+        const triggerFilesProjectionRefresh = () => {
+            if (!this.catalogHost) return;
+            void this.catalogHost.refresh().catch(error =>
+                console.warn('[Filer] Background /Files projection refresh failed:', error));
+        };
+        const invalidateRoot = (prefix: MobileFilerRootPrefix) => {
+            this.invalidateFilerPath(prefix);
+            if (prefix === '/Files') {
+                triggerFilesProjectionRefresh();
+            }
+        };
+
+        this.catalogWatchStops.push(
+            leute.onUpdated(() => {
+                syncManagedIdentities();
+                invalidateRoot('/contacts');
+            }),
+            channelManager.onUpdated(() => invalidateRoot('/Chats')),
+            onVersionedObj.addListener(result => {
+                const obj = result.obj as {$type$?: string; namespace?: string} | undefined;
+                const type = obj?.$type$;
+                if (!type) return;
+                if (type === 'FilerProjectionHead') {
+                    // Never re-trigger on our own mobile catalog head writes;
+                    // only refresh /Files when accepted peer shares update.
+                    if (obj?.namespace !== MOBILE_CATALOG_NAMESPACE) {
+                        invalidateRoot('/Files');
+                    }
+                    return;
+                }
+                if (FILES_VERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/Files');
+                } else if (CONTACTS_VERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/contacts');
+                } else if (CHATS_VERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/Chats');
+                } else if (HEALTH_VERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/Gesundheit');
+                }
+            }),
+            onUnversionedObj.addListener(result => {
+                const type = (result.obj as {$type$?: string} | undefined)?.$type$;
+                if (!type) return;
+                if (type === 'GlueTrieSubtreeManifest' && typeof result.hash === 'string') {
+                    this.observedGlueSubtreeHashes.add(result.hash);
+                }
+                if (FILES_UNVERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/Files');
+                } else if (CHATS_UNVERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/Chats');
+                } else if (HEALTH_UNVERSIONED_TYPES.has(type)) {
+                    invalidateRoot('/Gesundheit');
+                }
+            }),
+            onChumExactRootImported.addListener(event => {
+                if (!this.managedLocalPersonIds.has(String(event.localPersonId))) return;
+                if (event.root.oneType === 'GlueTrieSubtreeManifest') {
+                    this.observedGlueSubtreeHashes.add(String(event.root.hash));
+                    invalidateRoot('/Chats');
+                } else if (event.root.oneType === 'Signature') {
+                    invalidateRoot('/Gesundheit');
+                }
+            }),
+            onChumImportBatch.addListener(event => {
+                if (!this.managedLocalPersonIds.has(String(event.localPersonId))) return;
+                const dirty = new Set<MobileFilerRootPrefix>();
+                for (const imported of event.batch.imported) {
+                    if (imported.kind === 'blob') {
+                        dirty.add('/Files');
+                        dirty.add('/Chats');
+                        continue;
+                    }
+                    if (imported.type === 'GlueTrieSubtreeManifest') {
+                        this.observedGlueSubtreeHashes.add(String(imported.hash));
+                        dirty.add('/Chats');
+                        continue;
+                    }
+                    if (FILES_VERSIONED_TYPES.has(imported.type) || FILES_UNVERSIONED_TYPES.has(imported.type)) {
+                        dirty.add('/Files');
+                    } else if (CONTACTS_VERSIONED_TYPES.has(imported.type)) {
+                        dirty.add('/contacts');
+                    } else if (CHATS_VERSIONED_TYPES.has(imported.type) || CHATS_UNVERSIONED_TYPES.has(imported.type)) {
+                        dirty.add('/Chats');
+                    } else if (HEALTH_VERSIONED_TYPES.has(imported.type) || HEALTH_UNVERSIONED_TYPES.has(imported.type)) {
+                        dirty.add('/Gesundheit');
+                    }
+                }
+                for (const prefix of dirty) {
+                    invalidateRoot(prefix);
+                }
+            })
+        );
+    }
+
+    private clearCatalogWatchers(): void {
+        for (const stop of this.catalogWatchStops.splice(0)) {
+            try {
+                stop();
+            } catch {
+                // Ignore listener cleanup errors during teardown.
+            }
+        }
+    }
+
+    private getMobileFilerSources(): MobileCatalogSources | null {
+        const owner = getInstanceOwnerIdHash() as SHA256IdHash<Person> | undefined;
+        if (!owner || !this.leute || !this.ownedFiles) {
+            return null;
+        }
+        return {
+            ownerId: owner,
+            ownerEmail: getInstanceOwnerEmail()?.trim() || undefined,
+            leute: this.leute,
+            ownedFiles: this.ownedFiles,
+            topicModel: this.topicModel,
+            folderModes: this.folderModes,
+            authorityPersonId: this.getAuthorityPersonId(),
+            assemblyReleases: this.assemblyReleases,
+            observedGlueSubtreeHashes: this.observedGlueSubtreeHashes
+        };
+    }
+
+    private async buildFilesOnlyCatalog(): Promise<MobileCatalog> {
+        const owner = getInstanceOwnerIdHash() as SHA256IdHash<Person> | undefined;
+        if (!owner || !this.ownedFiles) {
+            return {
+                items: [],
+                nodes: [],
+                nodesByPath: new Map(),
+                childrenByPath: new Map(),
+                contents: new Map(),
+                renderedBytesByPath: new Map()
+            };
+        }
+        return buildFilerFilesOnlyCatalog({
+            ownerId: owner,
+            ownedFiles: this.ownedFiles,
+            folderModes: this.folderModes
+        });
+    }
+
+    private async startCatalogHost(
+        owner: SHA256IdHash<Person>,
+        instance: SHA256IdHash<Instance>
+    ): Promise<void> {
+        const host = await startFilerCatalogHost(owner, instance, {
+            displayName: await this.resolveDomainDisplayName(),
+            keepDomainRegisteredWhenEmpty: true,
+            nativePublish: hasNativeFilerHost(filerHostPlatform),
+            buildCatalog: () => this.buildFilesOnlyCatalog()
+        });
+        this.catalogHost = host;
+        this.closeHostProjection = async () => {
+            if (this.catalogHost === host) {
+                this.catalogHost = null;
+            }
+            await host.close();
+        };
+    }
+
     private folderSyncTail: Promise<void> = Promise.resolve();
 
     /**
-     * Pause the Files projection (leaving the registered domain empty) while
-     * `files` is hidden, and republish it when visible again. Serialized so
-     * rapid toggles cannot interleave a stop with a restart.
+     * Pause the native `/Files` projection while `files` is hidden, and
+     * republish it in the background when visible. Serialized so rapid toggles
+     * cannot interleave a stop with a restart.
      */
     private syncProjectionWithFolderModes(): Promise<void> {
         const run = this.folderSyncTail.then(() => this.applyFolderVisibility());
@@ -303,14 +699,13 @@ export default class Model {
         if (hidden && this.closeHostProjection) {
             const close = this.closeHostProjection;
             this.closeHostProjection = null;
-            // close() unregisters the domain; resuming starts a fresh
-            // publisher that republishes the current head.
             await close();
-        } else if (!hidden && !this.closeHostProjection && this.initialized && this.connections) {
-            this.closeHostProjection = await startFilerHostProjection(owner, instance, {
-                displayName: await this.resolveDomainDisplayName(),
-                keepDomainRegisteredWhenEmpty: true
-            });
+        } else if (hidden && hasNativeFilerHost(filerHostPlatform)) {
+            await removeAllFilerDomains();
+        } else if (!hidden && !this.closeHostProjection && this.initialized && this.connections && hasNativeFilerHost(filerHostPlatform)) {
+            await this.startCatalogHost(owner, instance);
+        } else if (!hidden && this.catalogHost) {
+            await this.catalogHost.refresh();
         }
     }
 
@@ -373,6 +768,17 @@ export default class Model {
             } catch (error) {
                 console.warn('[Filer] Ignoring invalid folder modes:', error);
             }
+        });
+        this.unsubscribeRemoteFolderSettings?.();
+        this.unsubscribeRemoteFolderSettings = onVersionedObj.addListener(result => {
+            const obj = result.obj as {$type$?: string; moduleId?: string} | undefined;
+            if (obj?.$type$ !== 'TargetSettings' || obj.moduleId !== FILER_FOLDER_SETTINGS_MODULE) return;
+            void this.refreshFolderModes()
+                .then(modes => {
+                    if (modes) this.onFolderModesChange.emit(modes);
+                    return this.syncProjectionWithFolderModes();
+                })
+                .catch(error => console.warn('[Filer] Remote folder settings reconciliation failed:', error));
         });
     }
 
@@ -480,11 +886,53 @@ export default class Model {
                 trusted: true
             });
             try {
+                const me = await leute.me();
+                for (const altPersonId of await me.alternateIdentities()) {
+                    const altIdStr = String(altPersonId);
+                    if (!altIdStr || nextOwners.has(altIdStr)) continue;
+                    let altName: string | undefined;
+                    let altEmail: string | undefined;
+                    try {
+                        const resolved = await leute.getPersonName(altPersonId);
+                        if (resolved && resolved !== 'N/A') altName = resolved.trim();
+                    } catch {
+                        // Best-effort alternate identity display name.
+                    }
+                    try {
+                        const personObj = await getIdObject(altPersonId);
+                        if (typeof personObj?.email === 'string' && personObj.email.trim().length > 0) {
+                            altEmail = personObj.email.trim();
+                        }
+                    } catch {
+                        // Best-effort alternate identity email.
+                    }
+                    nextOwners.set(altIdStr, {
+                        ...(altName ? {ownerName: altName} : {}),
+                        ...(altEmail ? {ownerEmail: altEmail} : {}),
+                        trusted: true
+                    });
+                }
+            } catch {
+                // Best-effort local Someone identity refresh.
+            }
+            try {
+                const authorityPersonId = this.getAuthorityPersonId();
                 const others = await leute.others();
                 for (const someone of others) {
                     const personId = await someone.mainIdentity();
                     const idStr = String(personId);
-                    if (!idStr || idStr === String(ownerId)) continue;
+                    if (!idStr || idStr === String(ownerId) || nextOwners.has(idStr)) continue;
+                    if (authorityPersonId && idStr === authorityPersonId) continue;
+                    let ownerEmail: string | undefined;
+                    try {
+                        const personObj = await getIdObject(personId);
+                        if (typeof personObj?.email === 'string' && personObj.email.trim().length > 0) {
+                            ownerEmail = personObj.email.trim();
+                        }
+                    } catch {
+                        // Best-effort contact email.
+                    }
+                    if (ownerEmail?.toLowerCase() === 'authority@glue.one') continue;
                     let trusted = false;
                     try {
                         const keys = await leute.trust.getTrustedKeysForPerson(personId);
@@ -495,20 +943,11 @@ export default class Model {
                     if (!trusted) continue;
                     trustedPeerIds.push(personId);
                     let ownerName: string | undefined;
-                    let ownerEmail: string | undefined;
                     try {
                         const resolved = await leute.getPersonName(personId);
                         if (resolved && resolved !== 'N/A') ownerName = resolved.trim();
                     } catch {
                         // Best-effort contact name.
-                    }
-                    try {
-                        const personObj = await getIdObject(personId);
-                        if (typeof personObj?.email === 'string' && personObj.email.trim().length > 0) {
-                            ownerEmail = personObj.email.trim();
-                        }
-                    } catch {
-                        // Best-effort contact email.
                     }
                     nextOwners.set(idStr, {
                         ...(ownerName ? {ownerName} : {}),
@@ -614,6 +1053,162 @@ export default class Model {
         await this.deviceDiscovery.connectDevice(device);
     }
 
+    /**
+     * Create a shareable ONE invitation URL carrying canonical owner metadata
+     * (`fe`, `fdi`) and primed mode for IoM ("This person") invitations so the
+     * receiving device can bootstrap directly without inferring mode or owner.
+     */
+    async createInvitationUrl(mode: InvitationMode): Promise<string> {
+        if (!this.connections) {
+            throw new Error('Connections are not ready yet.');
+        }
+        const ownerId = this.ownerId as SHA256IdHash<Person> | undefined;
+        const isIom = mode === 'IoM';
+        const created = await this.connections.pairing.createInvitation(
+            ownerId,
+            undefined,
+            {
+                mode: isIom ? 'primed' : 'standard',
+                identityRelation: isIom ? 'same-person' : 'distinct-person',
+                ...(isIom && ownerId ? {boundPersonId: ownerId} : {})
+            }
+        );
+        const ownerEmail = isIom ? getInstanceOwnerEmail()?.trim() || undefined : undefined;
+        return formatInvitationUrl(created, mode, {
+            ...(ownerEmail ? {ownerEmail} : {}),
+            ...(isIom && ownerId ? {ownerPersonId: ownerId} : {})
+        });
+    }
+
+    /**
+     * Accept a pairing or canonical device-enrollment invitation.
+     *
+     * Accepts an already-parsed `ParsedInvitationEnvelope` (fed forward from
+     * the QR scanner or paste input boundary) or a raw URL/JSON string. When a
+     * device-enrollment invitation targets a canonical Person identity (such as
+     * a Flexibel patient id carried via `deviceEnrollmentPersonId` / `fdi` and
+     * `fe`), add that canonical identity to the local `Someone` (`me`) before
+     * completing `acceptDeviceEnrollment` bound to that exact identity.
+     *
+     * When the invitation carries a pinned `expectedRemotePersonPublicKey`
+     * (`fpk`), feed it directly to `acceptDeviceEnrollment` so key verification
+     * succeeds on the first exchange without reactive `onKeyMismatch` retries.
+     */
+    async acceptInvitation(input: ParsedInvitationEnvelope | string): Promise<{
+        enrolledPersonId?: SHA256IdHash<Person>;
+        addedIdentity: boolean;
+    }> {
+        if (!this.connections || !this.leute) {
+            throw new Error('Connections are not ready yet.');
+        }
+        if (this.acceptingInvitation) {
+            throw new Error('An invitation is already being accepted.');
+        }
+        this.acceptingInvitation = true;
+        try {
+            const envelope = typeof input === 'string' ? parseInvitationEnvelope(input) : input;
+            const ownerId = this.ownerId as SHA256IdHash<Person> | undefined;
+
+            if (!envelope.isDeviceEnrollment) {
+                await this.connections.pairing.connectUsingInvitation(envelope.invitation, ownerId);
+                return {addedIdentity: false};
+            }
+
+            const targetPersonId = envelope.enrollmentPersonId;
+            if (!targetPersonId) {
+                throw new Error('Device enrollment invitation is missing a canonical Person id.');
+            }
+
+            let addedIdentity = false;
+            const me = await this.leute.me();
+            if (targetPersonId !== ownerId || !me.managesIdentity(targetPersonId)) {
+                let canonicalEmail = envelope.email;
+                if (!canonicalEmail) {
+                    try {
+                        const existingPerson = await getIdObject(targetPersonId);
+                        if (
+                            typeof existingPerson?.email === 'string' &&
+                            existingPerson.email.trim().length > 0
+                        ) {
+                            canonicalEmail = existingPerson.email.trim();
+                        }
+                    } catch {
+                        // Person id object is not yet stored locally.
+                    }
+                }
+                if (!canonicalEmail) {
+                    throw new Error(
+                        'Device enrollment invitation requires the canonical email (fe) to add this identity to local Someone.'
+                    );
+                }
+                const ensured = await this.leute.ensureCompleteIdentityForMyself(canonicalEmail, {
+                    expectedPersonId: targetPersonId,
+                    displayName: envelope.displayName
+                });
+                addedIdentity = ensured.addedToMe;
+                this.managedLocalPersonIds.add(String(targetPersonId));
+                await this.connections.refreshConnectionRoutes();
+            } else if (envelope.email) {
+                const expectedFromEmail = await calculateIdHashOfObj({
+                    $type$: 'Person',
+                    email: envelope.email
+                });
+                if (expectedFromEmail !== targetPersonId) {
+                    throw new Error(
+                        `Canonical identity email '${envelope.email}' does not match expected Person id`
+                    );
+                }
+            }
+
+            const pairing = this.connections.pairing;
+            if (envelope.expectedRemotePersonPublicKey) {
+                await pairing.acceptDeviceEnrollment(envelope.invitation, targetPersonId, {
+                    expectedRemotePersonId: targetPersonId,
+                    expectedRemotePersonPublicKey: envelope.expectedRemotePersonPublicKey
+                });
+                return {enrolledPersonId: targetPersonId, addedIdentity};
+            }
+
+            // Compatibility path for enrollment URLs that do not yet carry a
+            // pinned inviter key (`fpk`): scope key-mismatch authorization to
+            // this exact local initiation, token, Person id, and route key.
+            const previousHandler = pairing.onKeyMismatch;
+            pairing.onKeyMismatch = async (
+                remotePersonId,
+                message,
+                remoteRoutePublicKey,
+                remotePersonPublicKey,
+                context
+            ) => {
+                if (
+                    context.initiatedLocally &&
+                    context.pairingToken === envelope.invitation.token &&
+                    remotePersonId === String(targetPersonId) &&
+                    remoteRoutePublicKey === envelope.invitation.publicKey
+                ) {
+                    return true;
+                }
+                return previousHandler
+                    ? previousHandler(
+                        remotePersonId,
+                        message,
+                        remoteRoutePublicKey,
+                        remotePersonPublicKey,
+                        context
+                    )
+                    : false;
+            };
+            try {
+                await pairing.acceptDeviceEnrollment(envelope.invitation, targetPersonId);
+            } finally {
+                pairing.onKeyMismatch = previousHandler;
+            }
+            return {enrolledPersonId: targetPersonId, addedIdentity};
+        } finally {
+            this.acceptingInvitation = false;
+        }
+    }
+
     async refreshFolderModes(): Promise<FilerFolderModes | null> {
         if (!this.settingsPlan) return null;
         const response = await this.settingsPlan.getSection({
@@ -622,6 +1217,57 @@ export default class Model {
         const modes = decodeFilerFolderModes(response.values);
         this.folderModes = modes;
         return modes;
+    }
+
+    invalidateFilerPath(prefix?: MobileFilerRootPrefix): void {
+        this.filerReader.invalidate(prefix);
+        if (prefix) {
+            this.onPathInvalidated.emit(prefix);
+        } else {
+            this.onPathInvalidated.emit('/Files');
+            this.onPathInvalidated.emit('/Chats');
+            this.onPathInvalidated.emit('/contacts');
+            this.onPathInvalidated.emit('/Gesundheit');
+        }
+    }
+
+    async listDirectory(path: string): Promise<MobileFilerNode[]> {
+        return this.filerReader.listDirectory(path);
+    }
+
+    async statNode(path: string): Promise<MobileFilerNode | null> {
+        return this.filerReader.statNode(path);
+    }
+
+    async readFileBytes(path: string): Promise<Uint8Array> {
+        return this.filerReader.readFile(path);
+    }
+
+    async listOwnedFiles(): Promise<string[]> {
+        if (!this.ownedFiles) return [];
+        try {
+            const dir = await this.ownedFiles.readDir('/');
+            return (dir.children ?? []).filter(name => name !== 'Geteilt').sort((a, b) => a.localeCompare(b));
+        } catch {
+            return [];
+        }
+    }
+
+    async importLocalFile(fileName: string, content: string | Uint8Array): Promise<void> {
+        if (!this.ownedFiles) throw new Error('[Filer] Local Files store is not initialized');
+        const safeName = fileName.trim();
+        if (!safeName || safeName.includes('/') || safeName.includes('\\')) {
+            throw new Error('Enter a valid file name without path separators.');
+        }
+        const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+        const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        const stored = await storeArrayBufferAsBlob(buffer);
+        await this.ownedFiles.createFile('/', stored.hash, safeName, 0o100444);
+        this.invalidateFilerPath('/Files');
+        if (this.catalogHost) {
+            void this.catalogHost.refresh().catch(error =>
+                console.warn('[Filer] Background /Files projection refresh failed:', error));
+        }
     }
 
     async setFolderMode(
@@ -649,9 +1295,18 @@ export default class Model {
         // Prevent queued visibility work from starting another publisher, and
         // wait for any publisher already starting before taking its close hook.
         this.initialized = false;
+        this.clearCatalogWatchers();
+        this.filerReader.invalidate();
+        this.managedLocalPersonIds.clear();
+        this.observedGlueSubtreeHashes.clear();
+        this.evidenceController = null;
+        this.assemblyReleases = null;
         this.unsubscribeSettings?.();
         this.unsubscribeSettings = null;
+        this.unsubscribeRemoteFolderSettings?.();
+        this.unsubscribeRemoteFolderSettings = null;
         await this.folderSyncTail;
+        this.ownedFiles = null;
         this.unsubscribeLeuteSupply?.();
         this.unsubscribeLeuteSupply = null;
         this.verifiedOwnerInfo.clear();
@@ -680,6 +1335,16 @@ export default class Model {
             const connections = this.connections;
             this.connections = null;
             await connections.shutdown();
+        }
+        if (this.topicModel) {
+            const topicModel = this.topicModel;
+            this.topicModel = null;
+            await topicModel.shutdown();
+        }
+        if (this.channelManager) {
+            const channelManager = this.channelManager;
+            this.channelManager = null;
+            await channelManager.shutdown();
         }
         if (this.leute) {
             const leute = this.leute;

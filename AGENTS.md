@@ -10,6 +10,10 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 - Use `../vger` as an architectural reference; shared Filer implementation belongs in `../one`.
 - These paths supersede the historical in-repository and vendored package layouts described below.
 
+## TestFlight Versioning
+
+- On every TestFlight release/upload for Filer (`one.filer.expo`), bump the **patch** version number (e.g. `1.0.0` → `1.0.1` → `1.0.2`) in addition to incrementing the iOS build number, keeping `app.json`, `ios/ONEFiler/Info.plist`, and `OneFilerExtension` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`) in sync.
+
 ## Project Overview
 
 **Filer** is a multi-platform virtual filesystem for the ONE platform - a content-addressable storage and synchronization system. It exposes ONE database content as native filesystems on Windows (ProjFS), Linux/WSL (FUSE3), and macOS (File Provider).

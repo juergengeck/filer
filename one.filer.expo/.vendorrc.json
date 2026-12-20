@@ -5,8 +5,16 @@
       "path": "../../one/packages/assembly.core"
     },
     {
+      "name": "@refinio/chat.surface",
+      "path": "../../one/packages/chat.surface"
+    },
+    {
       "name": "@refinio/connection.core",
       "path": "../../one/packages/connection.core"
+    },
+    {
+      "name": "@refinio/contact.core",
+      "path": "../../one/packages/contact.core"
     },
     {
       "name": "@refinio/device.core",
@@ -19,6 +27,10 @@
     {
       "name": "@refinio/filer.expo",
       "path": "../../one/packages/filer.expo"
+    },
+    {
+      "name": "@refinio/health.core",
+      "path": "../../one/packages/health.core"
     },
     {
       "name": "@glueone/auth.core",
@@ -61,6 +73,10 @@
       "path": "../../one/packages/sync.core"
     },
     {
+      "name": "@refinio/tag.core",
+      "path": "../../one/packages/tag.core"
+    },
+    {
       "name": "@refinio/transport.core",
       "path": "../../one/packages/transport.core"
     },
@@ -71,6 +87,14 @@
     {
       "name": "@refinio/trust.core",
       "path": "../../one/packages/trust.core"
+    },
+    {
+      "name": "@refinio/trust.me",
+      "path": "../../one/packages/trust.me"
+    },
+    {
+      "name": "@refinio/trust.role",
+      "path": "../../one/packages/trust.role"
     },
     {
       "name": "@refinio/cube.core",

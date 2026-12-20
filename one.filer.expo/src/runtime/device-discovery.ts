@@ -345,6 +345,12 @@ export class DeviceDiscoveryController {
         }
     }
 
+    getAuthorityPersonId(): string | null {
+        return this.glueClient?.getAuthorityPersonId()
+            ?? this.options.evidenceController?.getAuthorityPersonId()
+            ?? null;
+    }
+
     async refresh(): Promise<void> {
         if (this.mdnsAdapter && this.discoveryService?.isRunning()) {
             this.mdnsAdapter.restartScan();

@@ -1,9 +1,11 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {existsSync, readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+const require = createRequire(import.meta.url);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const readJson = name => JSON.parse(readFileSync(join(root, name), 'utf8'));
 
@@ -30,6 +32,62 @@ test('iOS identity matches the standalone Filer plan', () => {
     assert.equal(filerPlugin.appGroupIdentifier, 'group.one.filer');
     assert.equal(filerPlugin.iosExtensionBundleIdentifier, 'one.filer.extension');
     assert.equal(filerPlugin.iosDisplayName, 'ONE Filer');
+
+    const cameraPluginIndex = app.plugins.findIndex(
+        entry => (Array.isArray(entry) ? entry[0] : entry) === 'expo-camera'
+    );
+    assert.ok(cameraPluginIndex !== -1, 'expects the expo-camera plugin entry');
+    const cameraPluginEntry = app.plugins[cameraPluginIndex];
+    const cameraPlugin = Array.isArray(cameraPluginEntry) ? cameraPluginEntry[1] : undefined;
+    assert.ok(cameraPlugin, 'expects expo-camera plugin options');
+    assert.equal(typeof cameraPlugin.cameraPermission, 'string');
+    assert.ok(cameraPlugin.cameraPermission.length > 0, 'expects camera usage description');
+    assert.equal(cameraPlugin.microphonePermission, false);
+    assert.equal(cameraPlugin.recordAudioAndroid, false);
+    assert.notEqual(
+        cameraPlugin.barcodeScannerEnabled,
+        false,
+        'keeps Android ML Kit barcode scanning enabled'
+    );
+
+    const iosQrCameraIndex = app.plugins.findIndex(
+        entry => (Array.isArray(entry) ? entry[0] : entry) === './plugins/withIosNativeQrCamera'
+    );
+    assert.ok(
+        iosQrCameraIndex > cameraPluginIndex,
+        'expects ./plugins/withIosNativeQrCamera after expo-camera so iOS omits ZXingObjC'
+    );
+});
+
+test('withIosNativeQrCamera disables ZXingObjC in iOS Podfile.properties after expo-camera runs', async () => {
+    const withCameraMod = require('expo-camera/app.plugin.js');
+    const withCamera = withCameraMod.default ?? withCameraMod;
+    const withIosNativeQrCamera = require('../plugins/withIosNativeQrCamera.js');
+    let config = {name: 'ONE Filer', slug: 'one-filer'};
+    config = withCamera(config, {
+        cameraPermission: 'Scan QR codes',
+        microphonePermission: false,
+        recordAudioAndroid: false
+    });
+    config = withIosNativeQrCamera(config);
+
+    const iosResult = await config.mods.ios.podfileProperties({
+        ...config,
+        modRequest: {},
+        modResults: {}
+    });
+    assert.equal(iosResult.modResults['expo.camera.barcode-scanner-enabled'], 'false');
+
+    const androidResult = await config.mods.android.gradleProperties({
+        ...config,
+        modRequest: {},
+        modResults: []
+    });
+    assert.equal(
+        androidResult.modResults.find(item => item.key === 'expo.camera.barcode-scanner-enabled'),
+        undefined,
+        'Android gradle.properties keeps ML Kit barcode scanning enabled'
+    );
 });
 
 test('every vendored package resolves to a local archive', () => {
