@@ -17,9 +17,13 @@ enum PairingInvitation {
         let invitation: [String: Any]
         /// Account email from the `fe` query parameter (present on Flexibel-built invites).
         let email: String?
+        /// Optional display name from the `fn` query parameter.
+        let displayName: String?
         /// Enrollment owner: the `fdi` query parameter, falling back to the
         /// fragment's deviceEnrollmentPersonId.
         let enrollmentOwner: String?
+        /// Optional pinned remote person public key (`fpk` query param or fragment field).
+        let expectedRemotePersonPublicKey: String?
     }
 
     /// Parse and transport-validate the link, classifying partner vs enrollment.
@@ -40,13 +44,26 @@ enum PairingInvitation {
             throw PrivateSocket.failure("This invitation uses an unsupported pairing version. Create a new invitation in the other app.")
         }
         let query = url.queryItems ?? []
-        let email = query.first { $0.name == "fe" }.flatMap { $0.value }.flatMap { $0.isEmpty ? nil : $0 }
-        let queryOwner = query.first { $0.name == "fdi" }.flatMap { $0.value }.flatMap { $0.isEmpty ? nil : $0 }
-        let fragmentOwner = invitation["deviceEnrollmentPersonId"] as? String
+        let email = query.first { $0.name == "fe" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let displayName = query.first { $0.name == "fn" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let queryOwner = query.first { $0.name == "fdi" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty?.lowercased()
+        let fragmentOwner = (invitation["deviceEnrollmentPersonId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty?.lowercased()
         if let queryOwner, let fragmentOwner, queryOwner != fragmentOwner {
             throw PrivateSocket.failure("This invitation names conflicting enrollment owners. Create a new invitation in the other app.")
         }
         let owner = queryOwner ?? fragmentOwner
+        let queryPublicKey = query.first { $0.name == "fpk" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty?.lowercased()
+        if let queryPublicKey, !isHash(queryPublicKey) {
+            throw PrivateSocket.failure("This invitation has an invalid pinned remote person public key. Create a new invitation in the other app.")
+        }
+        let fragmentPublicKey = (invitation["expectedRemotePersonPublicKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty?.lowercased()
+        if let fragmentPublicKey, !isHash(fragmentPublicKey) {
+            throw PrivateSocket.failure("This invitation has an invalid pinned remote person public key. Create a new invitation in the other app.")
+        }
+        if let queryPublicKey, let fragmentPublicKey, queryPublicKey != fragmentPublicKey {
+            throw PrivateSocket.failure("This invitation names conflicting remote person public keys. Create a new invitation in the other app.")
+        }
+        let expectedRemotePersonPublicKey = fragmentPublicKey ?? queryPublicKey
         let relation = invitation["identityRelation"] as? String
         let mode = invitation["mode"] as? String
         let kind: Kind
@@ -55,7 +72,14 @@ enum PairingInvitation {
         } else {
             kind = .partner
         }
-        return Envelope(kind: kind, invitation: invitation, email: email, enrollmentOwner: owner)
+        return Envelope(
+            kind: kind,
+            invitation: invitation,
+            email: email,
+            displayName: displayName,
+            enrollmentOwner: owner,
+            expectedRemotePersonPublicKey: expectedRemotePersonPublicKey
+        )
     }
 
     static func kind(url text: String) throws -> Kind {
@@ -73,10 +97,12 @@ enum PairingInvitation {
                          request: ["invitation": envelope.invitation])
     }
 
-    /// Bind device enrollment to one exact owner. The domain's identity email
-    /// must match the invitation's account email so the local Person is the
-    /// inviter's Person; the runtime enforces the same binding on its side.
+    /// Bind device enrollment to one exact canonical owner. When the invitation
+    /// names a canonical email (`fe`) distinct from the domain's primary email,
+    /// the runtime materializes that canonical identity into local Someone (`me`)
+    /// and verifies `Person(email) == expectedOwnerPersonId` before accepting.
     static func enrollRequest(url text: String, domainEmail: String, consented: Bool) throws -> Data {
+        _ = domainEmail
         let envelope = try envelope(url: text)
         guard case .deviceEnrollment = envelope.kind else {
             throw PrivateSocket.failure("This invitation pairs a distinct person, not a device enrollment.")
@@ -87,15 +113,20 @@ enum PairingInvitation {
         guard let owner = envelope.enrollmentOwner, isHash(owner) else {
             throw PrivateSocket.failure("This enrollment invitation names no verifiable owner. Create a new invitation in the other app.")
         }
+        var request: [String: Any] = [
+            "invitation": envelope.invitation,
+            "expectedOwnerPersonId": owner
+        ]
         if let email = envelope.email {
-            let expected = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let actual = domainEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !expected.isEmpty, expected == actual else {
-                throw PrivateSocket.failure("This invitation enrolls a device for \(email). This domain uses \(domainEmail); register a domain with the matching email first.")
-            }
+            request["email"] = email
         }
-        return try frame(operation: "pairing:acceptDeviceEnrollment",
-                         request: ["invitation": envelope.invitation, "expectedOwnerPersonId": owner])
+        if let displayName = envelope.displayName {
+            request["displayName"] = displayName
+        }
+        if let expectedRemotePersonPublicKey = envelope.expectedRemotePersonPublicKey {
+            request["expectedRemotePersonPublicKey"] = expectedRemotePersonPublicKey
+        }
+        return try frame(operation: "pairing:acceptDeviceEnrollment", request: request)
     }
 
     /// Validate transport success independently from clinical synchronization completion.
@@ -114,5 +145,11 @@ enum PairingInvitation {
 
     private static func isHash(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }

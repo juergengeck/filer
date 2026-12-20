@@ -49,8 +49,9 @@ enum EnrollDomainCommand {
     }
 
     /// Frame a `pairing:acceptDeviceEnrollment` request bound to one exact owner.
-    /// The invitation's enrollment owner must equal `--owner`, and its account
-    /// email must match the domain's stored email (case-insensitive).
+    /// The invitation's enrollment owner must equal `--owner`. When the invitation
+    /// carries a canonical email (`fe`) different from the domain's primary email,
+    /// the runtime adds that canonical identity to local Someone (`me`).
     static func enrollRequest(invitationURL: String, domainEmail: String, expectedOwner: String) throws -> Data {
         let expected = try validateOwner(expectedOwner)
         let envelope = try PairingInvitation.envelope(url: invitationURL)

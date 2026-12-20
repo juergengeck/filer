@@ -4,26 +4,34 @@ import XCTest
 final class PairingInvitationTests: XCTestCase {
     private static let ownerHash = String(repeating: "b", count: 64)
     private static let keyHash = String(repeating: "a", count: 64)
+    private static let pinnedKeyHash = String(repeating: "d", count: 64)
 
     /// Build a device-enrollment link of the shape Flexibel finalizes:
-    /// transport JSON in the fragment, account email (`fe`) and enrollment
-    /// owner (`fdi`) as query parameters.
+    /// transport JSON in the fragment, account email (`fe`), optional display
+    /// name (`fn`), enrollment owner (`fdi`), and pinned remote key (`fpk`) as
+    /// query parameters.
     private func enrollURL(
         token: String = "secret%+&value",
         relation: String = "device-enrollment",
         fragmentOwner: String? = ownerHash,
         email: String? = "lab@example.test",
+        displayName: String? = nil,
         queryOwner: String? = ownerHash,
+        queryPublicKey: String? = nil,
+        fragmentPublicKey: String? = nil,
         mode: String = "IoM"
     ) throws -> String {
         var invitation: [String: Any] = ["token": token, "publicKey": Self.keyHash,
             "url": "wss://example.test/comm", "pairingProtocolVersion": 2,
             "identityRelation": relation, "mode": mode]
         if let fragmentOwner { invitation["deviceEnrollmentPersonId"] = fragmentOwner }
+        if let fragmentPublicKey { invitation["expectedRemotePersonPublicKey"] = fragmentPublicKey }
         var url = URLComponents(string: "https://example.test/invite")!
         var items: [URLQueryItem] = []
         if let email { items.append(URLQueryItem(name: "fe", value: email)) }
+        if let displayName { items.append(URLQueryItem(name: "fn", value: displayName)) }
         if let queryOwner { items.append(URLQueryItem(name: "fdi", value: queryOwner)) }
+        if let queryPublicKey { items.append(URLQueryItem(name: "fpk", value: queryPublicKey)) }
         if !items.isEmpty { url.queryItems = items }
         url.fragment = String(data: try JSONSerialization.data(withJSONObject: invitation), encoding: .utf8)
         return try XCTUnwrap(url.string)
@@ -66,21 +74,32 @@ final class PairingInvitationTests: XCTestCase {
         XCTAssertNoThrow(try PairingInvitation.request(url: partnerURL()))
     }
 
-    func testEnrollRequiresMatchingAccountEmailAndConsent() throws {
-        let address = try enrollURL()
+    func testEnrollAllowsAdditionalCanonicalIdentityAndRequiresConsent() throws {
+        let address = try enrollURL(
+            email: "p1@flexibel.one",
+            displayName: "Patient 1",
+            queryPublicKey: Self.pinnedKeyHash.uppercased()
+        )
+        let bytes = try PairingInvitation.enrollRequest(
+            url: address, domainEmail: "4f909ed4-f10a-42f6-be6e-f5679f96dbbf@filer.local", consented: true)
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(frame["operation"] as? String, "pairing:acceptDeviceEnrollment")
+        let request = try XCTUnwrap(frame["request"] as? [String: Any])
+        XCTAssertEqual(request["expectedOwnerPersonId"] as? String, Self.ownerHash)
+        XCTAssertEqual(request["email"] as? String, "p1@flexibel.one")
+        XCTAssertEqual(request["displayName"] as? String, "Patient 1")
+        XCTAssertEqual(request["expectedRemotePersonPublicKey"] as? String, Self.pinnedKeyHash)
+
         XCTAssertThrowsError(try PairingInvitation.enrollRequest(
-            url: address, domainEmail: "other@example.test", consented: true)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("lab@example.test"))
-            XCTAssertTrue(error.localizedDescription.contains("other@example.test"))
-            XCTAssertFalse(error.localizedDescription.contains("secret%+&value"))
-        }
+            url: address, domainEmail: "p1@flexibel.one", consented: false))
         XCTAssertThrowsError(try PairingInvitation.enrollRequest(
-            url: address, domainEmail: "lab@example.test", consented: false))
+            url: partnerURL(), domainEmail: "p1@flexibel.one", consented: true))
         XCTAssertThrowsError(try PairingInvitation.enrollRequest(
-            url: partnerURL(), domainEmail: "lab@example.test", consented: true))
-        // Account email comparison ignores case.
-        XCTAssertNoThrow(try PairingInvitation.enrollRequest(
-            url: address, domainEmail: "LAB@example.test", consented: true))
+            url: enrollURL(queryPublicKey: "not-hex"),
+            domainEmail: "p1@flexibel.one", consented: true))
+        XCTAssertThrowsError(try PairingInvitation.enrollRequest(
+            url: enrollURL(queryPublicKey: Self.pinnedKeyHash, fragmentPublicKey: String(repeating: "e", count: 64)),
+            domainEmail: "p1@flexibel.one", consented: true))
     }
 
     func testEnrollRefusesUnverifiableOwners() throws {

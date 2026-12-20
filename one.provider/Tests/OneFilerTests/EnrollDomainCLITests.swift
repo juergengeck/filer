@@ -71,15 +71,15 @@ final class EnrollDomainCLITests: XCTestCase {
         }
     }
 
-    func testEnrollRejectsEmailMismatch() throws {
-        let address = try enrollURL()
-        XCTAssertThrowsError(try EnrollDomainCommand.enrollRequest(
-            invitationURL: address, domainEmail: "other@example.test",
-            expectedOwner: Self.ownerHash)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("lab@example.test"))
-            XCTAssertTrue(error.localizedDescription.contains("other@example.test"))
-            XCTAssertFalse(error.localizedDescription.contains("secret%+&value"))
-        }
+    func testEnrollAllowsAdditionalCanonicalOwnerEmail() throws {
+        let address = try enrollURL(email: "p1@flexibel.one")
+        let bytes = try EnrollDomainCommand.enrollRequest(
+            invitationURL: address, domainEmail: "other@filer.local",
+            expectedOwner: Self.ownerHash)
+        let framed = try frame(bytes)
+        let request = try XCTUnwrap(framed["request"] as? [String: Any])
+        XCTAssertEqual(request["expectedOwnerPersonId"] as? String, Self.ownerHash)
+        XCTAssertEqual(request["email"] as? String, "p1@flexibel.one")
     }
 
     func testEnrollRejectsPartnerInvitations() throws {

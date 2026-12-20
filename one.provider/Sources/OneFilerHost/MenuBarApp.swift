@@ -645,7 +645,7 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
         guard let domain = sender.representedObject as? String, !pairingDomains.contains(domain) else { return }
         let alert = Self.createAlert()
         alert.messageText = "Pair \(domain)"
-        alert.informativeText = "Paste the invitation from Cube or another ONE device. Device enrollment requires this domain to use the same identity email."
+        alert.informativeText = "Paste the invitation from Cube, Flexibel, or another ONE device."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
         field.placeholderString = "Pairing invitation link"
         alert.accessoryView = field
@@ -664,7 +664,11 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
         if case .deviceEnrollment(let email, _) = (try? PairingInvitation.kind(url: url)) ?? .partner {
             let confirm = Self.createAlert()
             confirm.messageText = "Enroll Device"
-            confirm.informativeText = "This invitation enrolls this domain as a new device of \(email ?? "another identity"). The domain's identity email must match that account. Continue?"
+            if let email {
+                confirm.informativeText = "This invitation enrolls this domain as a new device of \(email). If this domain uses a different primary email, \(email) will be added as a managed identity of this domain. Continue?"
+            } else {
+                confirm.informativeText = "This invitation enrolls this domain as a new device of another identity. Continue?"
+            }
             confirm.addButton(withTitle: "Enroll")
             confirm.addButton(withTitle: "Cancel")
             NSApp.activate(ignoringOtherApps: true)
