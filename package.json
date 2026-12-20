@@ -9,9 +9,12 @@
     "publish:windows:refinio": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File windows/publish-to-refinio-one.ps1",
     "test:windows": "pnpm --dir one.projfs test",
     "test:windows:runtime": "node --test scripts/test-windows-runtime.mjs",
+    "test:windows:updater": "node --test scripts/test-windows-updater.mjs",
     "test:windows:installer": "node scripts/test-windows-installer.mjs dist/OneFiler-1.0.5-setup.exe",
     "test:windows:collections": "node scripts/test-files-collections-integration.mjs --native",
     "start:windows": "node scripts/windows-filer.mjs",
+    "start:linux": "node scripts/linux-filer.mjs",
+    "test:linux:host": "node --test scripts/test-linux-host.mjs",
     "build": "node ./scripts/run-workspace-script.mjs build",
     "test": "pnpm test:provider:ipc",
     "test:filer": "pnpm --dir one.filer test",
@@ -53,6 +56,7 @@
   "packageManager": "pnpm@9.15.4",
   "devDependencies": {
     "@refinio/api": "link:../one/packages/refinio.api",
+    "@refinio/filer.core": "link:../one/packages/filer.core",
     "@refinio/filer.runtime": "link:../one/packages/filer.runtime",
     "@refinio/fotos.core": "link:../fotos/fotos.core",
     "@refinio/one.core": "workspace:*"
