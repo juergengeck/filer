@@ -63,7 +63,7 @@ final class RuntimeService {
         if ["runFullProtocol", "getStatus", "stop", "resume", "getProtocolReport", "getInspectionReport"].contains(method) {
             return "filer-test-runner:\(method)"
         }
-        if ["createOwnedFolder", "publishSupply", "demandFolder", "listAvailableSupplies"].contains(method) {
+        if ["createOwnedFolder", "publishSupply", "demandFolder", "withdrawSupply", "withdrawDemand", "listAvailableSupplies", "listMounted"].contains(method) {
             return "folders:\(method)"
         }
         throw PrivateSocket.failure("Unknown integration-runner operation.")
