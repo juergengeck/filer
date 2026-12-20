@@ -14,6 +14,10 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("OneFiler")]
+[assembly: AssemblyProduct("Refinio OneFiler")]
+[assembly: AssemblyCompany("REFINIO GmbH")]
+
 // Native Windows taskbar shell mirroring macOS MenuBarApp. All filesystem,
 // pairing and Devices operations remain in the canonical ONE runtime, reached
 // only through this process's private pipes.
@@ -149,8 +153,9 @@ static class Program {
     static int Main(string[] args) {
         string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Refinio", "Filer");
         bool command = args.Length == 2 && (args[0] == "--configure-stdin" || args[0] == "--smoke");
+        bool background = args.Length == 1 && args[0] == "--background";
         if (command) profile = Path.GetFullPath(args[1]);
-        else if (args.Length > 0 && !(args.Length == 1 && args[0] == "--background")) return 2;
+        else if (args.Length > 0 && !background) return 2;
         try {
             Directory.CreateDirectory(profile);
             FileStream guard = null;
@@ -172,7 +177,21 @@ static class Program {
                 if (command) { Smoke(profile).GetAwaiter().GetResult(); return 0; }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new Desktop(profile, true));
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                var desktop = new Desktop(profile, background);
+                Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs eventArgs) {
+                    try {
+                        if (!desktop.IsDisposed && desktop.IsHandleCreated) desktop.ReportUnhandled(eventArgs.Exception);
+                        else MessageBox.Show(eventArgs.Exception.Message, "OneFiler error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    } catch {}
+                };
+                AppDomain.CurrentDomain.UnhandledException += delegate {
+                    try { desktop.CleanupTray(); } catch {}
+                };
+                Application.ApplicationExit += delegate {
+                    try { desktop.CleanupTray(); } catch {}
+                };
+                Application.Run(desktop);
             }
             return 0;
         } catch (Exception error) {
@@ -292,8 +311,15 @@ sealed class Runtime : IDisposable {
     readonly TaskCompletionSource<bool> ready = new TaskCompletionSource<bool>();
     readonly object inputLock = new object();
     bool stopping;
+    bool disposed;
     public event Action<string> Notice;
-    public bool Running { get { return child != null && !child.HasExited && ready.Task.Status == TaskStatus.RanToCompletion && !stopping; } }
+    bool SafeHasExited() {
+        Process proc = child;
+        if (proc == null || disposed) return true;
+        try { return proc.HasExited; }
+        catch (InvalidOperationException) { return true; }
+    }
+    public bool Running { get { return child != null && !SafeHasExited() && ready.Task.Status == TaskStatus.RanToCompletion && !stopping; } }
     public async Task Start(Dictionary<string, object> config) {
         var info = new ProcessStartInfo(Path.Combine(Program.Bundle, "node.exe"), "\"" + Path.Combine(Program.Bundle, "host.mjs") + "\"") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
@@ -323,7 +349,11 @@ sealed class Runtime : IDisposable {
         child.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs line) {
             if (line.Data != null && line.Data.StartsWith("Filer runtime initialization failed")) Announce("Runtime initialization failed. Check your settings and ProjFS installation.");
         };
-        child.Exited += delegate { if (!stopping) Fail(new Exception("OneFiler runtime stopped unexpectedly.")); };
+        child.Exited += delegate {
+            try {
+                if (!stopping && !disposed) Fail(new Exception("OneFiler runtime stopped unexpectedly."));
+            } catch {}
+        };
         if (!child.Start()) throw new Exception("Could not start the bundled runtime.");
         child.BeginOutputReadLine(); child.BeginErrorReadLine();
         child.StandardInput.WriteLine(Program.Json(config));
@@ -351,12 +381,26 @@ sealed class Runtime : IDisposable {
     }
     public async Task Stop() {
         stopping = true;
-        if (child == null || child.HasExited) return;
-        child.StandardInput.Close();
-        await Task.Run(delegate { child.WaitForExit(); });
-        if (child.ExitCode != 0) throw new Exception("The runtime exited with an error.");
+        Process proc = child;
+        if (proc == null || SafeHasExited()) return;
+        try { proc.StandardInput.Close(); } catch {}
+        await Task.Run(delegate {
+            try { proc.WaitForExit(); }
+            catch (InvalidOperationException) {}
+        });
+        int exitCode = 0;
+        try { exitCode = proc.ExitCode; }
+        catch (InvalidOperationException) { return; }
+        if (exitCode != 0) throw new Exception("The runtime exited with an error.");
     }
-    public void Dispose() { if (child != null) child.Dispose(); }
+    public void Dispose() {
+        disposed = true;
+        Process proc = child;
+        child = null;
+        if (proc != null) {
+            try { proc.Dispose(); } catch {}
+        }
+    }
 }
 
 sealed class Desktop : Form {
@@ -381,6 +425,7 @@ sealed class Desktop : Form {
     bool glueEnrollCancelled;
     bool quitting;
     bool busy;
+    bool trayCleanedUp;
 
     public Desktop(string profile, bool startInTray) {
         this.profile = profile;
@@ -408,16 +453,33 @@ sealed class Desktop : Form {
         Controls.Add(devices); Controls.Add(errors); Controls.Add(actions);
 
         UpdateTrayIcon();
-        trayMenu.Opening += delegate { RebuildTrayMenu(); };
+        trayMenu.Opening += delegate {
+            try { RebuildTrayMenu(); } catch (Exception error) { Notice(error.Message); }
+        };
         tray.ContextMenuStrip = trayMenu;
         tray.MouseUp += delegate(object sender, MouseEventArgs e) {
             if (e.Button == MouseButtons.Left) {
-                RebuildTrayMenu();
-                if (ShowTrayContextMenu != null) ShowTrayContextMenu.Invoke(tray, null);
-                else trayMenu.Show(Cursor.Position);
+                try {
+                    RebuildTrayMenu();
+                    if (ShowTrayContextMenu != null) {
+                        try { ShowTrayContextMenu.Invoke(tray, null); }
+                        catch { trayMenu.Show(Cursor.Position); }
+                    } else {
+                        trayMenu.Show(Cursor.Position);
+                    }
+                } catch (Exception error) {
+                    Notice(error.Message);
+                }
             }
         };
-        tray.DoubleClick += delegate { OpenFolder(null); };
+        tray.DoubleClick += delegate {
+            try {
+                if (config == null) ShowManagementWindow();
+                else OpenFolder(null);
+            } catch (Exception error) {
+                Notice(error.Message);
+            }
+        };
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         bool createdNew;
@@ -454,10 +516,24 @@ sealed class Desktop : Form {
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             try { activationRegistration.Unregister(null); } catch {}
             try { activationEvent.Dispose(); } catch {}
-            tray.Visible = false;
-            tray.Dispose();
-            if (currentTrayIcon != null) { currentTrayIcon.Dispose(); currentTrayIcon = null; }
+            CleanupTray();
         };
+    }
+
+    internal void CleanupTray() {
+        if (trayCleanedUp) return;
+        trayCleanedUp = true;
+        try { tray.Visible = false; } catch {}
+        try { tray.Dispose(); } catch {}
+        if (currentTrayIcon != null) {
+            try { currentTrayIcon.Dispose(); } catch {}
+            currentTrayIcon = null;
+        }
+    }
+
+    internal void ReportUnhandled(Exception error) {
+        if (error == null) return;
+        Notice(error.Message);
     }
 
     void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e) {
