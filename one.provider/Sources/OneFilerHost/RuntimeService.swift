@@ -55,13 +55,16 @@ final class RuntimeService {
         return try JSONSerialization.data(withJSONObject: response["result"] ?? NSNull(), options: [.fragmentsAllowed, .prettyPrinted, .sortedKeys])
     }
 
-    /// Resolve only the fixed QA operations exposed to signed native clients.
+    /// Resolve only the fixed QA and folder-sharing operations exposed to signed native clients.
     static func qaOperation(method: String) throws -> String {
         if ["getDiagnostics", "getFotosSnapshot", "waitForFotos"].contains(method) {
             return "filer-qa:\(method)"
         }
         if ["runFullProtocol", "getStatus", "stop", "resume", "getProtocolReport", "getInspectionReport"].contains(method) {
             return "filer-test-runner:\(method)"
+        }
+        if ["createOwnedFolder", "publishSupply", "demandFolder", "listAvailableSupplies"].contains(method) {
+            return "folders:\(method)"
         }
         throw PrivateSocket.failure("Unknown integration-runner operation.")
     }

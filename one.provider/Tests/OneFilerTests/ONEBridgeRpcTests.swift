@@ -43,6 +43,10 @@ final class ONEBridgeRpcTests: XCTestCase {
         XCTAssertEqual(try RuntimeService.qaOperation(method: "getFotosSnapshot"), "filer-qa:getFotosSnapshot")
         XCTAssertEqual(try RuntimeService.qaOperation(method: "waitForFotos"), "filer-qa:waitForFotos")
         XCTAssertEqual(try RuntimeService.qaOperation(method: "getStatus"), "filer-test-runner:getStatus")
+        XCTAssertEqual(try RuntimeService.qaOperation(method: "createOwnedFolder"), "folders:createOwnedFolder")
+        XCTAssertEqual(try RuntimeService.qaOperation(method: "publishSupply"), "folders:publishSupply")
+        XCTAssertEqual(try RuntimeService.qaOperation(method: "demandFolder"), "folders:demandFolder")
+        XCTAssertEqual(try RuntimeService.qaOperation(method: "listAvailableSupplies"), "folders:listAvailableSupplies")
         XCTAssertThrowsError(try RuntimeService.qaOperation(method: "getIdentity"))
     }
 

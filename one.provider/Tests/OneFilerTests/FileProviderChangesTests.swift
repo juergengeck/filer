@@ -201,7 +201,7 @@ final class FileProviderChangesTests: XCTestCase {
         }
         let enumerator = FilerEnumerator(container: "root", backend: { client })
         defer { enumerator.invalidate() }
-        for old in ["source-anchor", "filer-folders-v1:fr:source-anchor"] {
+        for old in ["source-anchor", "filer-folders-v1:de:source-anchor", "filer-folders-v2:fr:source-anchor"] {
             let finished = expectation(description: "expired")
             let observer = ChangeObserver(finished)
             enumerator.enumerateChanges(for: observer, from: NSFileProviderSyncAnchor(Data(old.utf8)))
@@ -213,13 +213,13 @@ final class FileProviderChangesTests: XCTestCase {
         enumerator.currentSyncAnchor { anchor in current = anchor; anchored.fulfill() }
         await fulfillment(of: [anchored], timeout: 3)
         let language = FilerFolderNames.language(for: Locale.preferredLanguages)
-        XCTAssertEqual(current?.rawValue, Data("filer-folders-v1:\(language):source-anchor".utf8))
+        XCTAssertEqual(current?.rawValue, Data("filer-folders-v2:\(language):source-anchor".utf8))
         let finished = expectation(description: "round trip")
         let observer = ChangeObserver(finished)
         enumerator.enumerateChanges(for: observer, from: try XCTUnwrap(current))
         await fulfillment(of: [finished], timeout: 3)
         XCTAssertNil(observer.error)
-        XCTAssertEqual(observer.anchor?.rawValue, Data("filer-folders-v1:\(language):source-next".utf8))
+        XCTAssertEqual(observer.anchor?.rawValue, Data("filer-folders-v2:\(language):source-next".utf8))
     }
 
     func testEnumeratorsPreserveItemVersionsPagesAndChangeAnchors() async throws {
