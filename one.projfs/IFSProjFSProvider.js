@@ -86,7 +86,7 @@ export class IFSProjFSProvider extends EventEmitter {
         return entry;
     }
 
-    /** Discover mount roots that advertise child ingestion (e.g. /Files, /Fotos, /Dateien, /Freigaben/<owner>/<folder>). */
+    /** Discover mount roots that advertise child ingestion (e.g. /Files, /Fotos, /Freigaben/<counterpart>/<folder>). */
     async resolveWritableRoots() {
         if (!this.importLocal) return [];
         if (Array.isArray(this.importRoots)) return this.importRoots.map(canonical);
