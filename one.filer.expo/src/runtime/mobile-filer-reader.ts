@@ -68,6 +68,7 @@ export interface MobileFilerNode {
     readonly blobHash?: SHA256Hash<BLOB>;
     readonly createdMs?: number;
     readonly modifiedMs?: number;
+    readonly writable?: boolean;
 }
 
 export type MobileFilerRootPrefix = '/Files' | '/Bilder' | '/Chats' | '/contacts' | '/Gesundheit';
@@ -282,7 +283,8 @@ export class MobileFilerReader {
                 path: '/Files',
                 parentPath: '/',
                 name: 'Files',
-                kind: 'directory'
+                kind: 'directory',
+                writable: true
             });
         }
         if (sources.folderModes?.fotos !== 'hidden') {
@@ -328,7 +330,7 @@ export class MobileFilerReader {
         sources: MobileCatalogSources,
         relSegments: string[]
     ): Promise<MobileFilerNode[]> {
-        const entries = await loadMobileFilesEntries(sources.ownerId, sources.ownedFiles);
+        const entries = await loadMobileFilesEntries(sources.ownerId, sources.ownedFiles, sources.writableFiles);
         const dirPath = relSegments.length === 0 ? '/Files' : `/Files/${relSegments.join('/')}`;
         const childDirs = new Map<string, MobileFilerNode>();
         const candidateFiles: Array<{
@@ -339,6 +341,7 @@ export class MobileFilerReader {
             mimeType: string;
             createdMs?: number;
             modifiedMs?: number;
+            writable: boolean;
         }> = [];
 
         for (const entry of entries) {
@@ -356,6 +359,7 @@ export class MobileFilerReader {
             const nextName = parts[relSegments.length];
             const nextPath = `${dirPath}/${nextName}`;
             const isDirectLeaf = parts.length === relSegments.length + 1;
+            const entryWritable = entry.writable !== false && !nextPath.startsWith('/Files/Geteilt');
 
             if (!isDirectLeaf || entry.kind === 'directory') {
                 if (!childDirs.has(nextName)) {
@@ -364,6 +368,7 @@ export class MobileFilerReader {
                         parentPath: dirPath,
                         name: nextName,
                         kind: 'directory',
+                        ...(entryWritable ? {writable: true} : {}),
                         ...(isDirectLeaf && validTimestamp(entry.createdMs) !== undefined
                             ? {createdMs: validTimestamp(entry.createdMs)}
                             : {}),
@@ -383,7 +388,8 @@ export class MobileFilerReader {
                     blob: entry.blob,
                     mimeType: entry.mimeType ?? guessMimeTypeFromFilename(nextName),
                     createdMs: validTimestamp(entry.createdMs),
-                    modifiedMs: validTimestamp(entry.modifiedMs)
+                    modifiedMs: validTimestamp(entry.modifiedMs),
+                    writable: entryWritable
                 });
             }
         }
@@ -399,6 +405,7 @@ export class MobileFilerReader {
                 mimeType: file.mimeType,
                 storageKind: 'one_blob' as const,
                 blobHash: file.blob,
+                ...(file.writable ? {writable: true} : {}),
                 ...(file.createdMs !== undefined ? {createdMs: file.createdMs} : {}),
                 ...(file.modifiedMs !== undefined ? {modifiedMs: file.modifiedMs} : {})
             };
@@ -420,7 +427,7 @@ export class MobileFilerReader {
         relSegments: string[]
     ): Promise<Uint8Array> {
         const target = `/${relSegments.join('/')}`;
-        const entries = await loadMobileFilesEntries(sources.ownerId, sources.ownedFiles);
+        const entries = await loadMobileFilesEntries(sources.ownerId, sources.ownedFiles, sources.writableFiles);
         const match = entries.find(entry => {
             const normalized = `/${splitCanonicalPath(entry.path).join('/')}`;
             return normalized === target && entry.kind === 'file' && entry.blob;

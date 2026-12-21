@@ -1,16 +1,18 @@
 import {useEffect, useMemo, useState} from 'react';
 import {
     ActivityIndicator,
+    Alert,
     Image,
     Modal,
     Pressable,
     ScrollView,
     Share,
     Text,
+    TextInput,
     View
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {Code2, ExternalLink, Eye, Share2, X} from 'lucide-react-native';
+import {Check, Code2, ExternalLink, Eye, Pencil, Share2, Trash2, X} from 'lucide-react-native';
 import {SvgXml} from 'react-native-svg';
 import type {MobileFilerNode} from '../../src/runtime/mobile-filer-reader';
 import type Model from '../../src/runtime/Model';
@@ -56,6 +58,7 @@ export interface DatatypeFilePreviewModalProps {
     onClose: () => void;
     onOpenInFiles?: () => void;
     onNavigateToPath?: (path: string) => void;
+    onMutated?: () => void;
 }
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -194,7 +197,8 @@ export default function DatatypeFilePreviewModal({
     model,
     onClose,
     onOpenInFiles,
-    onNavigateToPath
+    onNavigateToPath,
+    onMutated
 }: DatatypeFilePreviewModalProps) {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -202,6 +206,10 @@ export default function DatatypeFilePreviewModal({
     const [chatMessages, setChatMessages] = useState<PreviewChatMessage[] | null>(null);
     const [attachmentDataUris, setAttachmentDataUris] = useState<Record<string, string>>({});
     const [showSource, setShowSource] = useState(false);
+    const [editing, setEditing] = useState(false);
+    const [draftText, setDraftText] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [actionError, setActionError] = useState<string | null>(null);
 
     const fileLabel = useMemo(() => formatHumanFileLabel(node), [node]);
 
@@ -218,6 +226,8 @@ export default function DatatypeFilePreviewModal({
         setChatMessages(null);
         setAttachmentDataUris({});
         setShowSource(false);
+        setEditing(false);
+        setActionError(null);
 
         (async () => {
             try {
@@ -307,6 +317,54 @@ export default function DatatypeFilePreviewModal({
     );
 
     const canShareText = Boolean(bytes && !imageDataUri && decodedText.length > 0);
+    const isWritableFile = Boolean(node.writable && node.kind === 'file');
+    const canEditText = Boolean(isWritableFile && bytes && !imageDataUri);
+
+    const handleStartEdit = () => {
+        setActionError(null);
+        setDraftText(decodedText);
+        setEditing(true);
+    };
+
+    const handleSaveEdit = async () => {
+        setSaving(true);
+        setActionError(null);
+        try {
+            await model.writeFile(node.path, draftText);
+            setBytes(new TextEncoder().encode(draftText));
+            setEditing(false);
+            onMutated?.();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleDeleteFile = () => {
+        Alert.alert(
+            `Delete "${node.name}"?`,
+            'This removes the file from ONE Filer and Apple/Android Files.',
+            [
+                {text: 'Cancel', style: 'cancel'},
+                {
+                    text: 'Delete',
+                    style: 'destructive',
+                    onPress: () => {
+                        setSaving(true);
+                        setActionError(null);
+                        void model.deleteFilesItem(node.path)
+                            .then(() => {
+                                onMutated?.();
+                                onClose();
+                            })
+                            .catch(err => setActionError(err instanceof Error ? err.message : String(err)))
+                            .finally(() => setSaving(false));
+                    }
+                }
+            ]
+        );
+    };
 
     const handleShare = async () => {
         if (!canShareText) return;
@@ -344,6 +402,76 @@ export default function DatatypeFilePreviewModal({
             );
         }
         if (!bytes) return null;
+
+        if (editing) {
+            return (
+                <View style={{gap: 12}}>
+                    <TextInput
+                        testID="file-preview-editor"
+                        value={draftText}
+                        onChangeText={setDraftText}
+                        multiline
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!saving}
+                        style={{
+                            borderRadius: 14,
+                            padding: 14,
+                            minHeight: 280,
+                            textAlignVertical: 'top',
+                            fontSize: 14,
+                            lineHeight: 20,
+                            fontFamily: isJsonNode(node) ? 'Menlo' : undefined,
+                            backgroundColor: palette.surface,
+                            borderWidth: 1,
+                            borderColor: palette.accentBorder,
+                            color: palette.text
+                        }}
+                    />
+                    <View style={{flexDirection: 'row', gap: 10}}>
+                        <Pressable
+                            testID="file-preview-save"
+                            accessibilityRole="button"
+                            disabled={saving}
+                            onPress={() => void handleSaveEdit()}
+                            style={{
+                                flex: 1,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 6,
+                                borderRadius: 12,
+                                backgroundColor: palette.accent,
+                                minHeight: 44,
+                                opacity: saving ? 0.6 : 1
+                            }}>
+                            <Check size={16} color="#ffffff" />
+                            <Text style={{color: '#ffffff', fontSize: 14, fontWeight: '700'}}>
+                                {saving ? 'Saving…' : 'Save changes'}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={saving}
+                            onPress={() => setEditing(false)}
+                            style={{
+                                paddingHorizontal: 18,
+                                borderRadius: 12,
+                                borderWidth: 1,
+                                borderColor: palette.border,
+                                backgroundColor: palette.surfaceMuted,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                minHeight: 44
+                            }}>
+                            <Text style={{color: palette.text, fontSize: 14, fontWeight: '600'}}>
+                                Cancel
+                            </Text>
+                        </Pressable>
+                    </View>
+                </View>
+            );
+        }
 
         if (!showSource && chatMessages && chatMessages.length > 0) {
             const ownId = model.ownerId;
@@ -624,6 +752,40 @@ export default function DatatypeFilePreviewModal({
                             ].filter(Boolean).join(' · ')}
                         </Text>
                     </View>
+                    {canEditText && !editing ? (
+                        <Pressable
+                            testID="file-preview-edit"
+                            accessibilityRole="button"
+                            accessibilityLabel="Edit file"
+                            onPress={handleStartEdit}
+                            style={{
+                                width: 36,
+                                height: 36,
+                                borderRadius: 10,
+                                backgroundColor: palette.accentSoft,
+                                alignItems: 'center',
+                                justifyContent: 'center'
+                            }}>
+                            <Pencil size={16} color={palette.accent} />
+                        </Pressable>
+                    ) : null}
+                    {isWritableFile && !editing ? (
+                        <Pressable
+                            testID="file-preview-delete"
+                            accessibilityRole="button"
+                            accessibilityLabel="Delete file"
+                            onPress={handleDeleteFile}
+                            style={{
+                                width: 36,
+                                height: 36,
+                                borderRadius: 10,
+                                backgroundColor: palette.dangerSoft,
+                                alignItems: 'center',
+                                justifyContent: 'center'
+                            }}>
+                            <Trash2 size={16} color={palette.danger} />
+                        </Pressable>
+                    ) : null}
                     {canShareText ? (
                         <Pressable
                             accessibilityRole="button"
@@ -745,6 +907,18 @@ export default function DatatypeFilePreviewModal({
                 <ScrollView
                     style={{flex: 1}}
                     contentContainerStyle={{padding: 16, gap: 16, paddingBottom: 32}}>
+                    {actionError ? (
+                        <View
+                            style={{
+                                padding: 12,
+                                borderRadius: 12,
+                                backgroundColor: palette.dangerSoft,
+                                borderWidth: 1,
+                                borderColor: palette.dangerBorder
+                            }}>
+                            <Text style={{color: palette.danger, fontSize: 13}}>{actionError}</Text>
+                        </View>
+                    ) : null}
                     {renderBody()}
                 </ScrollView>
             </SafeAreaView>

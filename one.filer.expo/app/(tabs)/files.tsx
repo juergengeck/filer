@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
     ActivityIndicator,
+    Alert,
     Linking,
     Platform,
     Pressable,
@@ -26,10 +27,13 @@ import {
     FileText,
     Folder,
     FolderOpen,
+    FolderPlus,
     HeartPulse,
     MessageSquare,
+    Pencil,
     Plus,
     ShieldCheck,
+    Trash2,
     UserRound,
     X
 } from 'lucide-react-native';
@@ -265,10 +269,14 @@ function PersonDirectoryRow({
 
 function StandardNodeRow({
     node,
-    onPress
+    onPress,
+    onRename,
+    onDelete
 }: {
     node: MobileFilerNode;
     onPress: () => void;
+    onRename?: () => void;
+    onDelete?: () => void;
 }) {
     const fileLabel = node.kind === 'file' ? formatHumanFileLabel(node) : null;
     const title = node.kind === 'directory'
@@ -320,7 +328,45 @@ function StandardNodeRow({
                     {subtitle}
                 </Text>
             </View>
-            {fileLabel?.badge ? (
+            {onRename ? (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Rename ${node.name}`}
+                    onPress={event => {
+                        event.stopPropagation();
+                        onRename();
+                    }}
+                    style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: 8,
+                        backgroundColor: palette.surfaceMuted,
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                    }}>
+                    <Pencil size={14} color={palette.textMuted} />
+                </Pressable>
+            ) : null}
+            {onDelete ? (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete ${node.name}`}
+                    onPress={event => {
+                        event.stopPropagation();
+                        onDelete();
+                    }}
+                    style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: 8,
+                        backgroundColor: palette.dangerSoft,
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                    }}>
+                    <Trash2 size={14} color={palette.danger} />
+                </Pressable>
+            ) : null}
+            {fileLabel?.badge && !onRename ? (
                 <View
                     style={{
                         paddingHorizontal: 8,
@@ -366,9 +412,12 @@ export default function FilesTab() {
 
     const [previewNode, setPreviewNode] = useState<MobileFilerNode | null>(null);
     const [openFilesError, setOpenFilesError] = useState<string | null>(null);
-    const [composerOpen, setComposerOpen] = useState(false);
+    const [composerMode, setComposerMode] = useState<'none' | 'file' | 'folder'>('none');
     const [newFileName, setNewFileName] = useState('');
     const [newFileBody, setNewFileBody] = useState('');
+    const [newFolderName, setNewFolderName] = useState('');
+    const [renamingNode, setRenamingNode] = useState<MobileFilerNode | null>(null);
+    const [renameDraft, setRenameDraft] = useState('');
     const [importing, setImporting] = useState(false);
     const [importError, setImportError] = useState<string | null>(null);
 
@@ -494,20 +543,81 @@ export default function FilesTab() {
         }
     }, []);
 
+    const targetWritableDir = useMemo(() => {
+        if (currentPath === '/Files' || (currentPath.startsWith('/Files/') && !currentPath.startsWith('/Files/Geteilt'))) {
+            return currentPath;
+        }
+        return '/Files';
+    }, [currentPath]);
+
     const importFile = useCallback(async () => {
         setImportError(null);
         setImporting(true);
         try {
-            await model.importLocalFile(newFileName, newFileBody);
+            await model.importLocalFile(newFileName, newFileBody, targetWritableDir);
             setNewFileName('');
             setNewFileBody('');
-            setComposerOpen(false);
+            setComposerMode('none');
+            await refreshDir();
         } catch (error) {
             setImportError(error instanceof Error ? error.message : String(error));
         } finally {
             setImporting(false);
         }
-    }, [model, newFileName, newFileBody]);
+    }, [model, newFileName, newFileBody, targetWritableDir, refreshDir]);
+
+    const createNewFolder = useCallback(async () => {
+        setImportError(null);
+        setImporting(true);
+        try {
+            await model.createFolder(targetWritableDir, newFolderName);
+            setNewFolderName('');
+            setComposerMode('none');
+            await refreshDir();
+        } catch (error) {
+            setImportError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setImporting(false);
+        }
+    }, [model, targetWritableDir, newFolderName, refreshDir]);
+
+    const submitRename = useCallback(async () => {
+        if (!renamingNode) return;
+        setImportError(null);
+        setImporting(true);
+        try {
+            await model.renameFilesItem(renamingNode.path, renameDraft);
+            setRenamingNode(null);
+            setRenameDraft('');
+            await refreshDir();
+        } catch (error) {
+            setImportError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setImporting(false);
+        }
+    }, [model, renamingNode, renameDraft, refreshDir]);
+
+    const confirmDeleteNode = useCallback((node: MobileFilerNode) => {
+        Alert.alert(
+            `Delete "${node.name}"?`,
+            node.kind === 'directory'
+                ? 'This deletes the folder and its contents from ONE Filer and native Files.'
+                : 'This deletes the file from ONE Filer and native Files.',
+            [
+                {text: 'Cancel', style: 'cancel'},
+                {
+                    text: 'Delete',
+                    style: 'destructive',
+                    onPress: () => {
+                        setImportError(null);
+                        void model.deleteFilesItem(node.path)
+                            .then(() => refreshDir())
+                            .catch(error => setImportError(error instanceof Error ? error.message : String(error)));
+                    }
+                }
+            ]
+        );
+    }, [model, refreshDir]);
 
     const handleNodePress = useCallback((node: MobileFilerNode) => {
         if (node.kind === 'directory') {
@@ -561,11 +671,20 @@ export default function FilesTab() {
                 );
             }
         }
+        const canMutate = Boolean(node.writable && node.parentPath !== '/');
         return (
             <StandardNodeRow
                 key={node.path}
                 node={node}
                 onPress={() => handleNodePress(node)}
+                {...(canMutate ? {
+                    onRename: () => {
+                        setImportError(null);
+                        setRenamingNode(node);
+                        setRenameDraft(node.name);
+                    },
+                    onDelete: () => confirmDeleteNode(node)
+                } : {})}
             />
         );
     };
@@ -613,7 +732,9 @@ export default function FilesTab() {
     };
 
     const isRoot = currentPath === '/';
-    const showComposerButton = isRoot || currentPath.startsWith('/Files');
+    const showComposerButton = isRoot
+        || currentPath === '/Files'
+        || (currentPath.startsWith('/Files/') && !currentPath.startsWith('/Files/Geteilt'));
     const emptyCopy = describeEmptyFolder(currentPath);
 
     return (
@@ -650,25 +771,52 @@ export default function FilesTab() {
 
                         <View style={{flexDirection: 'row', alignItems: 'center', gap: 8}}>
                             {showComposerButton ? (
-                                <Pressable
-                                    accessibilityRole="button"
-                                    onPress={() => setComposerOpen(prev => !prev)}
-                                    style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 4,
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 6,
-                                        borderRadius: 10,
-                                        backgroundColor: palette.surfaceMuted,
-                                        borderWidth: 1,
-                                        borderColor: palette.border
-                                    }}>
-                                    {composerOpen ? <X size={14} color={palette.text} /> : <Plus size={14} color={palette.text} />}
-                                    <Text style={{fontSize: 12, fontWeight: '600', color: palette.text}}>
-                                        {composerOpen ? 'Close' : 'File'}
-                                    </Text>
-                                </Pressable>
+                                <>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        onPress={() => {
+                                            setImportError(null);
+                                            setComposerMode(prev => (prev === 'folder' ? 'none' : 'folder'));
+                                        }}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 4,
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 6,
+                                            borderRadius: 10,
+                                            backgroundColor: palette.surfaceMuted,
+                                            borderWidth: 1,
+                                            borderColor: palette.border
+                                        }}>
+                                        {composerMode === 'folder' ? <X size={14} color={palette.text} /> : <FolderPlus size={14} color={palette.text} />}
+                                        <Text style={{fontSize: 12, fontWeight: '600', color: palette.text}}>
+                                            {composerMode === 'folder' ? 'Close' : 'Folder'}
+                                        </Text>
+                                    </Pressable>
+                                    <Pressable
+                                        accessibilityRole="button"
+                                        onPress={() => {
+                                            setImportError(null);
+                                            setComposerMode(prev => (prev === 'file' ? 'none' : 'file'));
+                                        }}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 4,
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 6,
+                                            borderRadius: 10,
+                                            backgroundColor: palette.surfaceMuted,
+                                            borderWidth: 1,
+                                            borderColor: palette.border
+                                        }}>
+                                        {composerMode === 'file' ? <X size={14} color={palette.text} /> : <Plus size={14} color={palette.text} />}
+                                        <Text style={{fontSize: 12, fontWeight: '600', color: palette.text}}>
+                                            {composerMode === 'file' ? 'Close' : 'File'}
+                                        </Text>
+                                    </Pressable>
+                                </>
                             ) : null}
                             <Pressable
                                 accessibilityRole="button"
@@ -838,7 +986,10 @@ export default function FilesTab() {
                             </Pressable>
                             <Pressable
                                 accessibilityRole="button"
-                                onPress={() => setComposerOpen(prev => !prev)}
+                                onPress={() => {
+                                    setImportError(null);
+                                    setComposerMode(prev => (prev === 'file' ? 'none' : 'file'));
+                                }}
                                 style={{
                                     flexDirection: 'row',
                                     gap: 5,
@@ -851,9 +1002,9 @@ export default function FilesTab() {
                                     minHeight: 42,
                                     backgroundColor: palette.surfaceMuted
                                 }}>
-                                {composerOpen ? <X size={15} color={palette.text} /> : <Plus size={15} color={palette.text} />}
+                                {composerMode === 'file' ? <X size={15} color={palette.text} /> : <Plus size={15} color={palette.text} />}
                                 <Text style={{color: palette.text, fontSize: 14, fontWeight: '600'}}>
-                                    {composerOpen ? 'Close' : 'New file'}
+                                    {composerMode === 'file' ? 'Close' : 'New file'}
                                 </Text>
                             </Pressable>
                         </View>
@@ -864,7 +1015,75 @@ export default function FilesTab() {
                     <Text style={{fontSize: 13, color: palette.danger}}>{openFilesError}</Text>
                 ) : null}
 
-                {composerOpen ? (
+                {renamingNode ? (
+                    <View
+                        style={{
+                            gap: 10,
+                            padding: 14,
+                            borderRadius: 16,
+                            borderWidth: 1,
+                            borderColor: palette.accentBorder,
+                            backgroundColor: palette.surface
+                        }}>
+                        <Text style={{fontSize: 13, fontWeight: '700', color: palette.text}}>
+                            Rename {renamingNode.name}
+                        </Text>
+                        <TextInput
+                            value={renameDraft}
+                            onChangeText={setRenameDraft}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            style={{
+                                borderWidth: 1,
+                                borderColor: palette.border,
+                                borderRadius: 10,
+                                paddingHorizontal: 12,
+                                paddingVertical: 9,
+                                backgroundColor: palette.surfaceSubtle,
+                                color: palette.text
+                            }}
+                        />
+                        <View style={{flexDirection: 'row', gap: 8}}>
+                            <Pressable
+                                accessibilityRole="button"
+                                disabled={importing || !renameDraft.trim()}
+                                onPress={() => void submitRename()}
+                                style={{
+                                    flex: 1,
+                                    borderRadius: 10,
+                                    backgroundColor: palette.accent,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    minHeight: 40,
+                                    opacity: importing || !renameDraft.trim() ? 0.5 : 1
+                                }}>
+                                <Text style={{color: '#ffffff', fontSize: 14, fontWeight: '700'}}>
+                                    {importing ? 'Renaming…' : 'Save name'}
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                accessibilityRole="button"
+                                onPress={() => setRenamingNode(null)}
+                                style={{
+                                    paddingHorizontal: 14,
+                                    borderRadius: 10,
+                                    borderWidth: 1,
+                                    borderColor: palette.border,
+                                    backgroundColor: palette.surfaceMuted,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    minHeight: 40
+                                }}>
+                                <Text style={{color: palette.text, fontSize: 14, fontWeight: '600'}}>Cancel</Text>
+                            </Pressable>
+                        </View>
+                        {importError ? (
+                            <Text style={{fontSize: 13, color: palette.danger}}>{importError}</Text>
+                        ) : null}
+                    </View>
+                ) : null}
+
+                {composerMode === 'folder' ? (
                     <View
                         style={{
                             gap: 10,
@@ -875,7 +1094,59 @@ export default function FilesTab() {
                             backgroundColor: palette.surface
                         }}>
                         <Text style={{fontSize: 13, fontWeight: '700', color: palette.text}}>
-                            New file in /Files
+                            New folder in {targetWritableDir}
+                        </Text>
+                        <TextInput
+                            value={newFolderName}
+                            onChangeText={setNewFolderName}
+                            placeholder="Documents"
+                            placeholderTextColor={palette.textMuted}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            style={{
+                                borderWidth: 1,
+                                borderColor: palette.border,
+                                borderRadius: 10,
+                                paddingHorizontal: 12,
+                                paddingVertical: 9,
+                                backgroundColor: palette.surfaceSubtle,
+                                color: palette.text
+                            }}
+                        />
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={importing || !newFolderName.trim()}
+                            onPress={() => void createNewFolder()}
+                            style={{
+                                borderRadius: 10,
+                                backgroundColor: palette.accent,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                minHeight: 42,
+                                opacity: importing || !newFolderName.trim() ? 0.5 : 1
+                            }}>
+                            <Text style={{color: '#ffffff', fontSize: 14, fontWeight: '700'}}>
+                                {importing ? 'Creating…' : `Create in ${targetWritableDir}`}
+                            </Text>
+                        </Pressable>
+                        {importError ? (
+                            <Text style={{fontSize: 13, color: palette.danger}}>{importError}</Text>
+                        ) : null}
+                    </View>
+                ) : null}
+
+                {composerMode === 'file' ? (
+                    <View
+                        style={{
+                            gap: 10,
+                            padding: 14,
+                            borderRadius: 16,
+                            borderWidth: 1,
+                            borderColor: palette.border,
+                            backgroundColor: palette.surface
+                        }}>
+                        <Text style={{fontSize: 13, fontWeight: '700', color: palette.text}}>
+                            New file in {targetWritableDir}
                         </Text>
                         <TextInput
                             value={newFileName}
@@ -925,7 +1196,7 @@ export default function FilesTab() {
                                 opacity: importing || !newFileName.trim() ? 0.5 : 1
                             }}>
                             <Text style={{color: '#ffffff', fontSize: 14, fontWeight: '700'}}>
-                                {importing ? 'Saving…' : 'Save to /Files'}
+                                {importing ? 'Saving…' : `Save to ${targetWritableDir}`}
                             </Text>
                         </Pressable>
                         {importError ? (
@@ -1235,6 +1506,7 @@ export default function FilesTab() {
                     onClose={() => setPreviewNode(null)}
                     onOpenInFiles={() => void openInFiles()}
                     onNavigateToPath={handleNavigateFromPreview}
+                    onMutated={() => void refreshDir()}
                 />
             ) : null}
         </View>

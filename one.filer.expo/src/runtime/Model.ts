@@ -38,13 +38,18 @@ import {
 } from '@refinio/settings.core';
 import {DEFAULT_DEVICE_SETTINGS, registerDeviceSettings} from '@refinio/settings.devices';
 import {
+    createStorageFilerFolderCommitter,
     decodeFilerFolderModes,
     FILER_FOLDER_SETTINGS_MODULE,
+    FilerFolderFileSystem,
     FilesFileSystem,
     isMissingSharePin,
     registerFilerFolderSettings,
     type FilerFolderModes
 } from '@refinio/filer.core';
+import type {PendingWriteRecord} from '@refinio/filer.expo';
+import {File as ExpoFile} from 'expo-file-system';
+import {AppState} from 'react-native';
 import {
     createFilerBasicExportFilter,
     createFilerBasicImportFilter,
@@ -109,7 +114,7 @@ import {
     type MobileFilerRootPrefix
 } from './mobile-filer-reader';
 
-const FILES_VERSIONED_TYPES = new Set(['FilerFilesRoot']);
+const FILES_VERSIONED_TYPES = new Set(['FilerFilesRoot', 'FilerFolder']);
 const FILES_UNVERSIONED_TYPES = new Set(['FilerStoredEntry']);
 
 const CONTACTS_VERSIONED_TYPES = new Set(['Profile', 'Someone']);
@@ -178,7 +183,9 @@ export default class Model {
     public deviceDiscovery: DeviceDiscoveryController | null = null;
     public folderModes: FilerFolderModes | null = null;
     public ownedFiles: FilesFileSystem | null = null;
+    public writableFiles: FilerFolderFileSystem | null = null;
     private unsubscribeRemoteFolderSettings: (() => void) | null = null;
+    private appStateSubscription: {remove(): void} | null = null;
 
     private readonly commServerUrl: string;
     private readonly glueApiBase: string;
@@ -344,6 +351,15 @@ export default class Model {
             this.setStartupStatus('Loading identities and chats...');
             this.ownedFiles = new FilesFileSystem(ownerId);
             await this.ownedFiles.init();
+            this.writableFiles = new FilerFolderFileSystem({
+                owner: ownerId,
+                folderKey: 'default',
+                actor: ownerId,
+                mountPrefix: '/Files',
+                committer: createStorageFilerFolderCommitter()
+            });
+            await this.writableFiles.init({name: 'Files'});
+            await this.migrateOwnedFilesToWritableFolder();
             try {
                 const ownedFotosManifestId = await calculateIdHashOfObj({
                     $type$: 'FotosManifest',
@@ -505,6 +521,13 @@ export default class Model {
             );
 
             this.installCatalogWatchers(ownerId, leute, channelManager);
+            this.appStateSubscription?.remove();
+            this.appStateSubscription = AppState.addEventListener('change', state => {
+                if (state === 'active') {
+                    void this.drainNativePendingWrites().catch(error =>
+                        console.warn('[Filer] Foreground pending-writes drain failed:', error));
+                }
+            });
 
             this.initialized = true;
             this.setStartupStatus('Ready');
@@ -670,6 +693,7 @@ export default class Model {
             ownerEmail: getInstanceOwnerEmail()?.trim() || undefined,
             leute: this.leute,
             ownedFiles: this.ownedFiles,
+            writableFiles: this.writableFiles,
             topicModel: this.topicModel,
             folderModes: this.folderModes,
             authorityPersonId: this.getAuthorityPersonId(),
@@ -687,12 +711,14 @@ export default class Model {
                 nodesByPath: new Map(),
                 childrenByPath: new Map(),
                 contents: new Map(),
-                renderedBytesByPath: new Map()
+                renderedBytesByPath: new Map(),
+                writablePaths: new Set()
             };
         }
         return buildFilerFilesOnlyCatalog({
             ownerId: owner,
             ownedFiles: this.ownedFiles,
+            writableFiles: this.writableFiles,
             folderModes: this.folderModes
         });
     }
@@ -705,7 +731,11 @@ export default class Model {
             displayName: await this.resolveDomainDisplayName(),
             keepDomainRegisteredWhenEmpty: true,
             nativePublish: hasNativeFilerHost(filerHostPlatform),
-            buildCatalog: () => this.buildFilesOnlyCatalog()
+            buildCatalog: () => this.buildFilesOnlyCatalog(),
+            applyPendingWrite: write => this.applyNativePendingWrite(write),
+            onPendingWritesDrained: () => {
+                this.invalidateFilerPath('/Files');
+            }
         });
         this.catalogHost = host;
         this.closeHostProjection = async () => {
@@ -714,6 +744,12 @@ export default class Model {
             }
             await host.close();
         };
+    }
+
+    /** Drain any native Apple Files / Android Files writes queued while suspended. */
+    async drainNativePendingWrites(): Promise<number> {
+        if (!this.catalogHost) return 0;
+        return this.catalogHost.drainPendingWrites();
     }
 
     private folderSyncTail: Promise<void> = Promise.resolve();
@@ -1283,6 +1319,14 @@ export default class Model {
     }
 
     async listOwnedFiles(): Promise<string[]> {
+        if (this.writableFiles) {
+            try {
+                const dir = await this.writableFiles.readDir('/');
+                return (dir.children ?? []).filter(name => name !== 'Geteilt').sort((a, b) => a.localeCompare(b));
+            } catch {
+                // Fall back to legacy ownedFiles below.
+            }
+        }
         if (!this.ownedFiles) return [];
         try {
             const dir = await this.ownedFiles.readDir('/');
@@ -1292,20 +1336,246 @@ export default class Model {
         }
     }
 
-    async importLocalFile(fileName: string, content: string | Uint8Array): Promise<void> {
-        if (!this.ownedFiles) throw new Error('[Filer] Local Files store is not initialized');
-        const safeName = fileName.trim();
-        if (!safeName || safeName.includes('/') || safeName.includes('\\')) {
+    private normalizeWritableFilesRelPath(fullPath: string): string {
+        const cleaned = fullPath.trim().replace(/\/+$/u, '');
+        if (cleaned === '/Files') return '/';
+        if (!cleaned.startsWith('/Files/')) {
+            throw new Error(`Path is read-only: ${fullPath}`);
+        }
+        const rel = cleaned.slice('/Files'.length);
+        if (rel === '/Geteilt' || rel.startsWith('/Geteilt/')) {
+            throw new Error('Shared files under /Files/Geteilt are read-only.');
+        }
+        const parts = rel.slice(1).split('/');
+        if (parts.some(p => !p || p === '.' || p === '..' || p.includes('\\') || p.includes('\0'))) {
+            throw new Error(`Invalid file path: ${fullPath}`);
+        }
+        return rel;
+    }
+
+    private async ensureWritableParentDirs(relDirPath: string): Promise<void> {
+        if (!this.writableFiles || relDirPath === '/' || !relDirPath) return;
+        const parts = relDirPath.slice(1).split('/').filter(Boolean);
+        let acc = '';
+        for (const part of parts) {
+            acc = `${acc}/${part}`;
+            try {
+                await this.writableFiles.createDir(acc, 0o40755);
+            } catch (error) {
+                if ((error as {code?: number})?.code !== -17) {
+                    throw error;
+                }
+            }
+        }
+    }
+
+    private async migrateOwnedFilesToWritableFolder(): Promise<void> {
+        if (!this.ownedFiles || !this.writableFiles) return;
+        try {
+            const legacyEntries = await this.ownedFiles.getEntries();
+            if (legacyEntries.length === 0) return;
+            const current = await this.writableFiles.readState();
+            const missingDirs: string[] = [];
+            const missingFiles: Array<{path: string; blob: SHA256Hash<any>}> = [];
+            for (const {entry} of legacyEntries) {
+                const rel = entry.path.startsWith('/') ? entry.path : `/${entry.path}`;
+                if (rel === '/Geteilt' || rel.startsWith('/Geteilt/')) continue;
+                if (current.entries.has(rel)) continue;
+                if (entry.kind === 'directory') {
+                    missingDirs.push(rel);
+                } else if (entry.blob) {
+                    missingFiles.push({path: rel, blob: entry.blob});
+                }
+            }
+            missingDirs.sort((a, b) => a.length - b.length);
+            for (const dir of missingDirs) {
+                await this.ensureWritableParentDirs(dir);
+            }
+            for (const file of missingFiles) {
+                const slash = file.path.lastIndexOf('/');
+                const dir = slash <= 0 ? '/' : file.path.slice(0, slash);
+                const name = file.path.slice(slash + 1);
+                await this.ensureWritableParentDirs(dir);
+                await this.writableFiles.createFile(dir, file.blob, name, 0o100644);
+            }
+        } catch (error) {
+            console.warn('[Filer] Legacy /Files migration to writable FilerFolder skipped:', error);
+        }
+    }
+
+    private notifyFilesMutated(): void {
+        this.invalidateFilerPath('/Files');
+        if (this.catalogHost) {
+            void this.catalogHost.refresh().catch(error =>
+                console.warn('[Filer] Background /Files projection refresh failed:', error));
+        }
+    }
+
+    /** Create or overwrite a file at any writable path beneath `/Files`. */
+    async writeFile(targetPath: string, content: string | Uint8Array): Promise<void> {
+        if (!this.writableFiles) throw new Error('[Filer] Local Files store is not initialized');
+        const rel = this.normalizeWritableFilesRelPath(targetPath);
+        if (rel === '/') throw new Error('Enter a valid file name.');
+        const slash = rel.lastIndexOf('/');
+        const parentDir = slash <= 0 ? '/' : rel.slice(0, slash);
+        const safeName = rel.slice(slash + 1).trim();
+        if (!safeName || safeName === '.' || safeName === '..' || safeName.includes('/') || safeName.includes('\\')) {
             throw new Error('Enter a valid file name without path separators.');
         }
         const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
         const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
         const stored = await storeArrayBufferAsBlob(buffer);
-        await this.ownedFiles.createFile('/', stored.hash, safeName, 0o100444);
-        this.invalidateFilerPath('/Files');
-        if (this.catalogHost) {
-            void this.catalogHost.refresh().catch(error =>
-                console.warn('[Filer] Background /Files projection refresh failed:', error));
+        await this.ensureWritableParentDirs(parentDir);
+        await this.writableFiles.createFile(parentDir, stored.hash, safeName, 0o100644);
+        this.notifyFilesMutated();
+    }
+
+    async importLocalFile(
+        fileName: string,
+        content: string | Uint8Array,
+        directoryPath = '/Files'
+    ): Promise<void> {
+        const safeName = fileName.trim();
+        if (!safeName || safeName.includes('/') || safeName.includes('\\')) {
+            throw new Error('Enter a valid file name without path separators.');
+        }
+        const base = directoryPath.replace(/\/+$/u, '') || '/Files';
+        const target = base === '/Files' || base.startsWith('/Files/')
+            ? `${base}/${safeName}`
+            : `/Files/${safeName}`;
+        await this.writeFile(target, content);
+    }
+
+    /** Create a new folder inside `/Files` (or any writable subfolder). */
+    async createFolder(directoryPath: string, folderName: string): Promise<void> {
+        if (!this.writableFiles) throw new Error('[Filer] Local Files store is not initialized');
+        const safeName = folderName.trim();
+        if (!safeName || safeName === '.' || safeName === '..' || safeName.includes('/') || safeName.includes('\\')) {
+            throw new Error('Enter a valid folder name without path separators.');
+        }
+        const base = directoryPath.replace(/\/+$/u, '') || '/Files';
+        const target = base === '/Files' || base.startsWith('/Files/')
+            ? `${base}/${safeName}`
+            : `/Files/${safeName}`;
+        const rel = this.normalizeWritableFilesRelPath(target);
+        const parentDir = rel.slice(0, rel.lastIndexOf('/')) || '/';
+        await this.ensureWritableParentDirs(parentDir);
+        await this.writableFiles.createDir(rel, 0o40755);
+        this.notifyFilesMutated();
+    }
+
+    /** Rename or move a file or folder inside `/Files`. */
+    async renameFilesItem(sourcePath: string, newNameOrDestPath: string): Promise<void> {
+        if (!this.writableFiles) throw new Error('[Filer] Local Files store is not initialized');
+        const srcRel = this.normalizeWritableFilesRelPath(sourcePath);
+        if (srcRel === '/') throw new Error('Cannot rename /Files root.');
+        let destFull: string;
+        if (newNameOrDestPath.startsWith('/')) {
+            destFull = newNameOrDestPath;
+        } else {
+            const safeName = newNameOrDestPath.trim();
+            if (!safeName || safeName === '.' || safeName === '..' || safeName.includes('/') || safeName.includes('\\')) {
+                throw new Error('Enter a valid name without path separators.');
+            }
+            const parentFull = sourcePath.slice(0, sourcePath.lastIndexOf('/')) || '/Files';
+            destFull = `${parentFull}/${safeName}`;
+        }
+        const destRel = this.normalizeWritableFilesRelPath(destFull);
+        const destParent = destRel.slice(0, destRel.lastIndexOf('/')) || '/';
+        await this.ensureWritableParentDirs(destParent);
+        await this.writableFiles.rename(srcRel, destRel);
+        this.notifyFilesMutated();
+    }
+
+    /** Delete a file or recursively delete a folder inside `/Files`. */
+    async deleteFilesItem(targetPath: string): Promise<void> {
+        if (!this.writableFiles) throw new Error('[Filer] Local Files store is not initialized');
+        const rel = this.normalizeWritableFilesRelPath(targetPath);
+        if (rel === '/') throw new Error('Cannot delete /Files root.');
+        await this.deleteWritableRelPathRecursive(rel);
+        this.notifyFilesMutated();
+    }
+
+    private async deleteWritableRelPathRecursive(rel: string): Promise<void> {
+        if (!this.writableFiles) return;
+        const state = await this.writableFiles.readState();
+        const existing = state.entries.get(rel);
+        if (!existing) return;
+        if (existing.entry.kind === 'file') {
+            await this.writableFiles.unlink(rel);
+            return;
+        }
+        const prefix = `${rel}/`;
+        const descendants = [...state.entries.values()]
+            .filter(({entry}) => entry.path.startsWith(prefix));
+        const files = descendants.filter(({entry}) => entry.kind === 'file');
+        const dirs = descendants
+            .filter(({entry}) => entry.kind === 'directory')
+            .sort((a, b) => b.entry.path.length - a.entry.path.length);
+        for (const file of files) {
+            await this.writableFiles.unlink(file.entry.path);
+        }
+        for (const dir of dirs) {
+            await this.writableFiles.rmdir(dir.entry.path);
+        }
+        await this.writableFiles.rmdir(rel);
+    }
+
+    /** Apply one queued native Apple Files / Android Files write-back entry into ONE storage. */
+    async applyNativePendingWrite(write: PendingWriteRecord): Promise<void> {
+        if (!this.writableFiles) {
+            throw new Error('[Filer] Writable Files store is not initialized');
+        }
+        const rel = this.normalizeWritableFilesRelPath(write.path);
+        if (rel === '/') return;
+
+        switch (write.op) {
+            case 'create_dir': {
+                const parentDir = rel.slice(0, rel.lastIndexOf('/')) || '/';
+                await this.ensureWritableParentDirs(parentDir);
+                try {
+                    await this.writableFiles.createDir(rel, 0o40755);
+                } catch (error) {
+                    if ((error as {code?: number})?.code !== -17) throw error;
+                }
+                return;
+            }
+            case 'create_file':
+            case 'modify_file': {
+                let bytes = new Uint8Array(0);
+                if (write.stagedFileUri) {
+                    const file = new ExpoFile(write.stagedFileUri);
+                    bytes = await file.bytes();
+                }
+                const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+                const stored = await storeArrayBufferAsBlob(buffer);
+                const slash = rel.lastIndexOf('/');
+                const parentDir = slash <= 0 ? '/' : rel.slice(0, slash);
+                const name = rel.slice(slash + 1);
+                await this.ensureWritableParentDirs(parentDir);
+                await this.writableFiles.createFile(parentDir, stored.hash, name, 0o100644);
+                return;
+            }
+            case 'rename': {
+                if (!write.destPath) return;
+                const destRel = this.normalizeWritableFilesRelPath(write.destPath);
+                const destParent = destRel.slice(0, destRel.lastIndexOf('/')) || '/';
+                await this.ensureWritableParentDirs(destParent);
+                try {
+                    await this.writableFiles.rename(rel, destRel);
+                } catch (error) {
+                    if ((error as {code?: number})?.code !== -2) throw error;
+                }
+                return;
+            }
+            case 'delete': {
+                try {
+                    await this.deleteWritableRelPathRecursive(rel);
+                } catch (error) {
+                    if ((error as {code?: number})?.code !== -2) throw error;
+                }
+                return;
+            }
         }
     }
 
@@ -1345,7 +1615,10 @@ export default class Model {
         this.unsubscribeRemoteFolderSettings?.();
         this.unsubscribeRemoteFolderSettings = null;
         await this.folderSyncTail;
+        this.appStateSubscription?.remove();
+        this.appStateSubscription = null;
         this.ownedFiles = null;
+        this.writableFiles = null;
         this.unsubscribeLeuteSupply?.();
         this.unsubscribeLeuteSupply = null;
         this.verifiedOwnerInfo.clear();

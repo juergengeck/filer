@@ -13,6 +13,13 @@ async function importModel(extraStubs = {}) {
                 get exists() { return false; }
                 delete() {}
             }
+            export class File {
+                constructor(uri) { this.uri = uri; }
+                async bytes() {
+                    const data = globalThis.__filerTestStagedFiles?.get(this.uri);
+                    return data ? new Uint8Array(data) : new Uint8Array(0);
+                }
+            }
         `,
         'react-native': `
             export const Platform = {OS: "web"};
@@ -36,6 +43,9 @@ async function importModel(extraStubs = {}) {
             export async function restartBonjourScan() {}
             export async function addBonjourListener() { return {remove() {}}; }
             export async function removeAllFilerDomains() {}
+            export async function readPendingWrites() { return []; }
+            export async function acknowledgePendingWrites() {}
+            export async function addPendingWritesListener() { return {remove() {}}; }
         `,
         '@refinio/filer.expo/host': `
             export const filerHostRecipes = [];
@@ -50,6 +60,7 @@ async function importModel(extraStubs = {}) {
                 const empty = {items: [], nodes: [], nodesByPath: new Map(), childrenByPath: new Map(), contents: new Map(), renderedBytesByPath: new Map()};
                 return {
                     refresh: async () => empty,
+                    drainPendingWrites: async () => 0,
                     getCatalog: () => empty,
                     subscribe: () => () => {},
                     close: async () => { globalThis.filerModelTestHostCalls.push("close-projection"); }
@@ -229,6 +240,9 @@ test('filer runtime recipes include Glue and Trust certificates needed for enrol
             export async function restartBonjourScan() {}
             export async function addBonjourListener() { return {remove() {}}; }
             export async function removeAllFilerDomains() {}
+            export async function readPendingWrites() { return []; }
+            export async function acknowledgePendingWrites() {}
+            export async function addPendingWritesListener() { return {remove() {}}; }
         `,
         '@refinio/filer.expo/host': `
             export const filerHostRecipes = [];
@@ -691,4 +705,104 @@ test('acceptInvitation feeds pinned expectedRemotePersonPublicKey directly into 
     });
     assert.equal(handlerDuringCall, sentinelHandler);
     assert.equal(pairing.onKeyMismatch, sentinelHandler);
+});
+
+test('Model read-write CRUD and native pending-write drainer mutate /Files and reject /Files/Geteilt', async () => {
+    const ops = [];
+    const blobs = new Map();
+    let blobSeq = 0;
+    globalThis.__filerTestStagedFiles = new Map([
+        ['file:///pending/hello.txt', new TextEncoder().encode('from apple files')]
+    ]);
+    try {
+        const {default: Model} = await importModel({
+            '@refinio/one.core/lib/storage-blob.js': `
+                export async function storeArrayBufferAsBlob(buf) {
+                    const hash = String(++globalThis.__filerBlobSeq).padStart(64, 'a');
+                    globalThis.__filerBlobs.set(hash, new Uint8Array(buf));
+                    return {hash};
+                }
+                export async function readBlobAsArrayBuffer(hash) {
+                    const b = globalThis.__filerBlobs.get(hash) ?? new Uint8Array(0);
+                    return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+                }
+                export async function readBlobRange() { return new ArrayBuffer(0); }
+            `
+        });
+        globalThis.__filerBlobSeq = blobSeq;
+        globalThis.__filerBlobs = blobs;
+
+        const entries = new Map();
+        const model = new Model({storageDirectory: 'test-storage'});
+        model.writableFiles = {
+            async readState() { return {entries, writable: true}; },
+            async createDir(path) {
+                ops.push(['mkdir', path]);
+                entries.set(path, {hash: 'd'.repeat(64), entry: {$type$: 'FilerStoredEntry', path, kind: 'directory', size: 0}});
+            },
+            async createFile(dir, blob, name) {
+                const path = dir === '/' ? '/' + name : dir + '/' + name;
+                ops.push(['write', path, blob]);
+                entries.set(path, {hash: 'f'.repeat(64), entry: {$type$: 'FilerStoredEntry', path, kind: 'file', size: blobs.get(blob)?.length ?? 0, blob}});
+            },
+            async rename(src, dest) {
+                ops.push(['rename', src, dest]);
+                const existing = entries.get(src);
+                entries.delete(src);
+                if (existing) entries.set(dest, {...existing, entry: {...existing.entry, path: dest}});
+            },
+            async unlink(path) {
+                ops.push(['unlink', path]);
+                entries.delete(path);
+                return 0;
+            },
+            async rmdir(path) {
+                ops.push(['rmdir', path]);
+                entries.delete(path);
+                return 0;
+            }
+        };
+
+        await model.createFolder('/Files', 'Notes');
+        await model.writeFile('/Files/Notes/todo.txt', 'buy milk');
+        await model.renameFilesItem('/Files/Notes/todo.txt', 'done.txt');
+        await model.applyNativePendingWrite({
+            seq: 1,
+            op: 'create_file',
+            itemId: 'filer:' + '1'.repeat(64),
+            parentId: 'filer:' + '2'.repeat(64),
+            path: '/Files/apple.txt',
+            destPath: null,
+            name: 'apple.txt',
+            stagedRef: '1'.repeat(64) + '.txt',
+            stagedFileUri: 'file:///pending/hello.txt',
+            size: 16,
+            mimeType: 'text/plain',
+            createdMs: Date.now()
+        });
+        await model.deleteFilesItem('/Files/Notes');
+
+        // Peer shares under /Files/Geteilt remain strictly read-only.
+        await assert.rejects(() => model.writeFile('/Files/Geteilt/Alice/x.txt', 'nope'), /read-only/i);
+        await assert.rejects(() => model.deleteFilesItem('/Files/Geteilt/Alice/x.txt'), /read-only/i);
+
+        assert.deepEqual(
+            ops.map(([kind, a, b]) => (kind === 'write' ? [kind, a] : b ? [kind, a, b] : [kind, a])),
+            [
+                ['mkdir', '/Notes'],
+                ['mkdir', '/Notes'],
+                ['write', '/Notes/todo.txt'],
+                ['mkdir', '/Notes'],
+                ['rename', '/Notes/todo.txt', '/Notes/done.txt'],
+                ['write', '/apple.txt'],
+                ['unlink', '/Notes/done.txt'],
+                ['rmdir', '/Notes']
+            ]
+        );
+        assert.equal(new TextDecoder().decode(blobs.get(entries.get('/apple.txt').entry.blob)), 'from apple files');
+    } finally {
+        delete globalThis.__filerTestStagedFiles;
+        delete globalThis.__filerBlobSeq;
+        delete globalThis.__filerBlobs;
+    }
 });

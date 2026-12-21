@@ -31,6 +31,7 @@ import {
     FilesFileSystem,
     loadProjectionHeadSnapshot,
     SHARES_PROJECTION_NAMESPACE,
+    type FilerFolderFileSystem,
     type FilerFolderModes
 } from '@refinio/filer.core';
 import {
@@ -92,6 +93,7 @@ export interface MobileCatalogSources {
     ownerEmail?: string;
     leute: LeuteModel;
     ownedFiles: FilesFileSystem;
+    writableFiles?: FilerFolderFileSystem | null;
     topicModel?: TopicModel | null;
     folderModes?: FilerFolderModes | null;
     /** Verified glue.one authority ownerId to exclude from user contacts. */
@@ -169,13 +171,34 @@ export async function collectLocalIdentities(
     return ids;
 }
 
-/** Collect owned `/Files` entries and accepted peer share projections. */
+/** Collect writable `/Files` entries, legacy owned entries, and read-only accepted peer shares. */
 export async function loadMobileFilesEntries(
     ownerId: SHA256IdHash<Person>,
-    ownedFiles: FilesFileSystem
+    ownedFiles: FilesFileSystem,
+    writableFiles?: FilerFolderFileSystem | null
 ): Promise<MobileFilesEntry[]> {
     const entries: MobileFilesEntry[] = [];
     const seenPaths = new Set<string>();
+
+    if (writableFiles) {
+        try {
+            const state = await writableFiles.readState();
+            for (const {entry} of state.entries.values()) {
+                const path = entry.path.startsWith('/') ? entry.path : `/${entry.path}`;
+                if (seenPaths.has(path)) continue;
+                seenPaths.add(path);
+                entries.push({
+                    path,
+                    kind: entry.kind,
+                    size: entry.size,
+                    ...(entry.blob ? {blob: entry.blob} : {}),
+                    writable: state.writable
+                });
+            }
+        } catch {
+            // Writable folder root may not exist yet before init completes.
+        }
+    }
 
     try {
         const owned = await ownedFiles.getEntries();
@@ -187,7 +210,8 @@ export async function loadMobileFilesEntries(
                 path,
                 kind: entry.kind,
                 size: entry.size,
-                ...(entry.blob ? {blob: entry.blob} : {})
+                ...(entry.blob ? {blob: entry.blob} : {}),
+                writable: true
             });
         }
     } catch {
@@ -208,14 +232,15 @@ export async function loadMobileFilesEntries(
                     if (seenPaths.has(relPath)) continue;
                     seenPaths.add(relPath);
                     if (item.type === 'directory') {
-                        entries.push({path: relPath, kind: 'directory', size: 0});
+                        entries.push({path: relPath, kind: 'directory', size: 0, writable: false});
                     } else if (SHA256_HEX.test(item.contentVersion)) {
                         entries.push({
                             path: relPath,
                             kind: 'file',
                             size: item.size,
                             blob: item.contentVersion as SHA256Hash<BLOB>,
-                            mimeType: guessMimeTypeFromFilename(item.name)
+                            mimeType: guessMimeTypeFromFilename(item.name),
+                            writable: false
                         });
                     }
                 }
@@ -1450,6 +1475,7 @@ export async function loadMobileFotosCollectionEntities(
 export async function buildFilerFilesOnlyCatalog(sources: {
     ownerId: SHA256IdHash<Person>;
     ownedFiles: FilesFileSystem;
+    writableFiles?: FilerFolderFileSystem | null;
     folderModes?: FilerFolderModes | null;
     isBlobAvailable?: (hash: SHA256Hash<BLOB>) => Promise<boolean>;
 }): Promise<MobileCatalog> {
@@ -1459,13 +1485,14 @@ export async function buildFilerFilesOnlyCatalog(sources: {
             ...(sources.isBlobAvailable ? {isBlobAvailable: sources.isBlobAvailable} : {})
         });
     }
-    const entries = await loadMobileFilesEntries(sources.ownerId, sources.ownedFiles);
+    const entries = await loadMobileFilesEntries(sources.ownerId, sources.ownedFiles, sources.writableFiles);
     return buildMobileCatalog({
         roots: [{
             kind: 'files',
             path: '/Files',
             entries,
-            showWhenEmpty: true
+            showWhenEmpty: true,
+            writable: true
         }],
         ...(sources.isBlobAvailable ? {isBlobAvailable: sources.isBlobAvailable} : {})
     });
@@ -1488,7 +1515,7 @@ export async function buildFilerMobileCatalog(sources: MobileCatalogSources): Pr
 
     const [filesRes, fotosRes, topicsRes, glueRes, contactsRes, healthRes] = await Promise.all([
         includeFiles
-            ? time(() => loadMobileFilesEntries(sources.ownerId, sources.ownedFiles))
+            ? time(() => loadMobileFilesEntries(sources.ownerId, sources.ownedFiles, sources.writableFiles))
             : Promise.resolve({value: [] as MobileFilesEntry[], ms: 0}),
         includeFotos
             ? time(() => loadMobileFotosCollectionEntities(sources.ownerId, localIdentities, sources.leute))
@@ -1516,7 +1543,8 @@ export async function buildFilerMobileCatalog(sources: MobileCatalogSources): Pr
             kind: 'files',
             path: '/Files',
             entries: filesRes.value,
-            showWhenEmpty: true
+            showWhenEmpty: true,
+            writable: true
         });
     }
 

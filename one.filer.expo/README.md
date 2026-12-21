@@ -80,8 +80,10 @@ renderer, pixel-verified). Re-export from the SVG if the artwork changes.
 - **GlueModule IoM settings sync**: `filer.folders` is local-first with a live
   subscription; remote IoM edits from desktop flow once the settings sync lane
   is attached.
-- **Write-back (Phase 4)**: the native Files/DocumentsProvider projection is
-  read-only.
+- **Write-back**: `/Files` is read-write in-app (via `FilerFolderFileSystem`) and
+  from Apple Files (`OneFilerExtension`) and Android Files (`OneFilerDocumentsProvider`)
+  through the SQLite `pending_writes` outbox; `/Files/Geteilt` and rendered
+  datatype surfaces remain read-only.
 
 ## Handoff: Xcode archive, TestFlight, on-device smoke
 
