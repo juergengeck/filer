@@ -1,6 +1,6 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {ActivityIndicator, Alert, Platform, Pressable, ScrollView, Text, View} from 'react-native';
-import {ChevronDown, ChevronUp, KeyRound} from 'lucide-react-native';
+import {ChevronDown, ChevronUp, KeyRound, ShieldCheck} from 'lucide-react-native';
 import {FILER_FOLDER_IDS, type FilerFolderId, type FilerFolderMode} from '@refinio/filer.core';
 import {PersonDetailCard} from '../../ios-ui/components/PersonDetailCard';
 import {useModel} from '../../ios-ui/hooks/ModelContext';
@@ -8,6 +8,12 @@ import {useFolderModes} from '../../ios-ui/hooks/useFilerStatus';
 import {useOwnerProfile} from '../../ios-ui/hooks/useOwnerProfile';
 import {usePairedPeers} from '../../ios-ui/hooks/usePairedPeers';
 import {clearGlueSession, forgetGlueSubject} from '../../ios-ui/services/glue-login';
+import {
+    getAppPermissionsSnapshot,
+    openAppPermissionSettings,
+    type AppPermissionsSnapshot,
+    type PermissionState
+} from '../../src/runtime/permissions';
 import {palette} from '../../src/theme';
 
 const MODE_LABELS: Array<{mode: FilerFolderMode; label: string}> = [
@@ -39,7 +45,26 @@ export default function SettingsTab() {
     const [loggingOut, setLoggingOut] = useState(false);
     const [resetting, setResetting] = useState(false);
     const [showTechnicalIds, setShowTechnicalIds] = useState(false);
+    const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
     const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        void getAppPermissionsSnapshot().then(snapshot => {
+            if (!cancelled) setPermissions(snapshot);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const formatPermissionLabel = (state: PermissionState | 'ready' | undefined): string => {
+        if (state === 'granted' || state === 'ready') return 'Allowed';
+        if (state === 'limited') return 'Limited';
+        if (state === 'denied') return 'Off';
+        if (state === 'undetermined') return 'Not requested';
+        return 'Unavailable';
+    };
 
     const setMode = async (folder: FilerFolderId, mode: FilerFolderMode) => {
         setBusyFolder(folder);
@@ -260,6 +285,66 @@ export default function SettingsTab() {
                     );
                 })}
             </View>
+
+            {Platform.OS !== 'web' && permissions ? (
+                <View style={{gap: 8}}>
+                    <Text style={{fontSize: 12, fontWeight: '700', letterSpacing: 0.4, color: palette.textMuted}}>
+                        PERMISSIONS
+                    </Text>
+                    <View
+                        style={{
+                            borderWidth: 1,
+                            borderColor: palette.border,
+                            borderRadius: 14,
+                            padding: 14,
+                            backgroundColor: palette.surface,
+                            gap: 10
+                        }}>
+                        <View style={{flexDirection: 'row', alignItems: 'center', gap: 8}}>
+                            <ShieldCheck size={16} color={palette.accent} />
+                            <Text style={{fontSize: 14, fontWeight: '700', color: palette.text}}>
+                                App permissions (asked once)
+                            </Text>
+                        </View>
+                        {[
+                            {label: `${NATIVE_FILES_NAME} (Read & Write)`, value: formatPermissionLabel(permissions.filesIntegration)},
+                            {label: 'Local Network', value: formatPermissionLabel(permissions.localNetwork)},
+                            {label: 'Camera (QR Pairing)', value: formatPermissionLabel(permissions.camera)},
+                            {label: 'Photo Library', value: formatPermissionLabel(permissions.photos)}
+                        ].map(item => (
+                            <View
+                                key={item.label}
+                                style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    paddingVertical: 2
+                                }}>
+                                <Text style={{fontSize: 13, color: palette.text}}>{item.label}</Text>
+                                <Text style={{fontSize: 12, fontWeight: '600', color: palette.textMuted}}>
+                                    {item.value}
+                                </Text>
+                            </View>
+                        ))}
+                        <Pressable
+                            accessibilityRole="button"
+                            onPress={() => void openAppPermissionSettings()}
+                            style={{
+                                marginTop: 4,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                borderColor: palette.border,
+                                backgroundColor: palette.surfaceMuted,
+                                paddingVertical: 10,
+                                alignItems: 'center'
+                            }}>
+                            <Text style={{fontSize: 13, fontWeight: '600', color: palette.text}}>
+                                Open system Settings
+                            </Text>
+                        </Pressable>
+                    </View>
+                </View>
+            ) : null}
 
             {error ? (
                 <View

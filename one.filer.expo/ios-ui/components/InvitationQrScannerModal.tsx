@@ -15,6 +15,7 @@ import {
     parseInvitationEnvelope,
     type ParsedInvitationEnvelope
 } from '../../src/runtime/invitation-codec';
+import {hasCompletedPermissionsOnboarding} from '../../src/runtime/permissions';
 import {palette} from '../../src/theme';
 
 type InvitationQrScannerModalProps = {
@@ -64,7 +65,12 @@ export function InvitationQrScannerModal({
             return;
         }
         requestedPermissionRef.current = true;
-        void askCameraPermission();
+        // Only auto-prompt if the one-time permissions setup has not already run.
+        void hasCompletedPermissionsOnboarding().then(alreadyAsked => {
+            if (!alreadyAsked) {
+                void askCameraPermission();
+            }
+        });
     }, [permission, askCameraPermission]);
 
     const handleBarcodeScanned = useCallback(

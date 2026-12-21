@@ -17,6 +17,10 @@ test('iOS identity matches the standalone Filer plan', () => {
     assert.deepEqual(app.ios.infoPlist.NSBonjourServices, ['_one-refinio._udp']);
     assert.equal(app.ios.infoPlist.ITSAppUsesNonExemptEncryption, false);
     assert.deepEqual(app.ios.infoPlist.LSApplicationQueriesSchemes, ['shareddocuments']);
+    assert.equal(typeof app.ios.infoPlist.NSPhotoLibraryUsageDescription, 'string');
+    assert.ok(app.ios.infoPlist.NSPhotoLibraryUsageDescription.length > 0, 'expects photo library usage description');
+    assert.ok(app.android.permissions.includes('android.permission.READ_MEDIA_IMAGES'));
+    assert.ok(app.android.permissions.includes('android.permission.NEARBY_WIFI_DEVICES'));
     assert.ok(
         Array.isArray(app.extra?.glueAuthorityRootPublicKeys)
             && app.extra.glueAuthorityRootPublicKeys.length > 0

@@ -84,6 +84,9 @@ renderer, pixel-verified). Re-export from the SVG if the artwork changes.
   from Apple Files (`OneFilerExtension`) and Android Files (`OneFilerDocumentsProvider`)
   through the SQLite `pending_writes` outbox; `/Files/Geteilt` and rendered
   datatype surfaces remain read-only.
+- **One-time permissions**: Camera, Photo Library, Local Network, and native
+  Files guidance are requested once on first sign-in (`PermissionsSetupModal`)
+  and persisted in `AsyncStorage` so screens never re-prompt.
 
 ## Handoff: Xcode archive, TestFlight, on-device smoke
 

@@ -21,9 +21,23 @@ async function importModel(extraStubs = {}) {
                 }
             }
         `,
+        '@react-native-async-storage/async-storage': `
+            export default {
+                async getItem() { return '1'; },
+                async setItem() {}
+            };
+        `,
+        'expo-camera': `
+            export const Camera = {
+                async getCameraPermissionsAsync() { return {granted: true, status: 'granted'}; },
+                async requestCameraPermissionsAsync() { return {granted: true, status: 'granted'}; }
+            };
+        `,
         'react-native': `
             export const Platform = {OS: "web"};
             export const NativeModules = {};
+            export const Linking = {async openSettings() {}};
+            export const PermissionsAndroid = {async check() { return true; }, async requestMultiple() { return {}; }};
             export const AppState = {addEventListener: () => ({remove() {}})};
         `,
         'react-native-zeroconf': `
@@ -43,6 +57,8 @@ async function importModel(extraStubs = {}) {
             export async function restartBonjourScan() {}
             export async function addBonjourListener() { return {remove() {}}; }
             export async function removeAllFilerDomains() {}
+            export async function getPhotoLibraryPermissionStatus() { return 'granted'; }
+            export async function requestPhotoLibraryPermission() { return 'granted'; }
             export async function readPendingWrites() { return []; }
             export async function acknowledgePendingWrites() {}
             export async function addPendingWritesListener() { return {remove() {}}; }
@@ -240,6 +256,8 @@ test('filer runtime recipes include Glue and Trust certificates needed for enrol
             export async function restartBonjourScan() {}
             export async function addBonjourListener() { return {remove() {}}; }
             export async function removeAllFilerDomains() {}
+            export async function getPhotoLibraryPermissionStatus() { return 'granted'; }
+            export async function requestPhotoLibraryPermission() { return 'granted'; }
             export async function readPendingWrites() { return []; }
             export async function acknowledgePendingWrites() {}
             export async function addPendingWritesListener() { return {remove() {}}; }

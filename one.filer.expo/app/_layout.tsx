@@ -13,7 +13,12 @@ import {StatusBar} from 'expo-status-bar';
 import {isMissingLocalUserError} from '@glueone/auth.core/mobile';
 import {Model, getModel, setGlobalModel, ModelProvider} from '../ios-ui';
 import {GlueLoginField} from '../ios-ui/components/GlueLoginField';
+import {PermissionsSetupModal} from '../ios-ui/components/PermissionsSetupModal';
 import {useGlueLogin} from '../ios-ui/hooks/useGlueLogin';
+import {
+    getAppPermissionsSnapshot,
+    type AppPermissionsSnapshot
+} from '../src/runtime/permissions';
 import {
     clearGlueSession,
     forgetGlueSubject,
@@ -394,6 +399,26 @@ export default function RootLayout() {
         hasLocalInstance,
         loginBusy
     } = useAppInit();
+    const [permissionsSnapshot, setPermissionsSnapshot] = useState<AppPermissionsSnapshot | null>(null);
+    const [showPermissionsModal, setShowPermissionsModal] = useState(false);
+
+    useEffect(() => {
+        if (!authenticated || !model) {
+            setShowPermissionsModal(false);
+            return;
+        }
+        let cancelled = false;
+        void getAppPermissionsSnapshot().then(snapshot => {
+            if (cancelled) return;
+            setPermissionsSnapshot(snapshot);
+            if (!snapshot.onboarded) {
+                setShowPermissionsModal(true);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [authenticated, model]);
 
     if (error) {
         return (
@@ -460,6 +485,15 @@ export default function RootLayout() {
             <Stack screenOptions={{headerShown: false}}>
                 <Stack.Screen name="(tabs)" options={{headerShown: false}} />
             </Stack>
+            <PermissionsSetupModal
+                visible={showPermissionsModal}
+                initialSnapshot={permissionsSnapshot}
+                onTriggerLocalNetwork={() => model.activateLocalNetworkPermission()}
+                onComplete={snapshot => {
+                    setPermissionsSnapshot(snapshot);
+                    setShowPermissionsModal(false);
+                }}
+            />
         </ModelProvider>
     );
 }

@@ -50,6 +50,7 @@ import {
 import type {PendingWriteRecord} from '@refinio/filer.expo';
 import {File as ExpoFile} from 'expo-file-system';
 import {AppState} from 'react-native';
+import {hasCompletedPermissionsOnboarding} from './permissions';
 import {
     createFilerBasicExportFilter,
     createFilerBasicImportFilter,
@@ -1084,6 +1085,8 @@ export default class Model {
             }
         }
         this.lastDiscoveryEnabled = discoveryEnabled;
+        const permissionsOnboarded = await hasCompletedPermissionsOnboarding();
+        const startLocalDiscoveryNow = discoveryEnabled && permissionsOnboarded;
 
         const email = getInstanceOwnerEmail();
         const discovery = new DeviceDiscoveryController({
@@ -1096,7 +1099,7 @@ export default class Model {
             commServerUrl: this.commServerUrl,
             glueApiBase: glueServerUrl,
             trustedAuthorityRootPublicKeys: appConfig.expo.extra.glueAuthorityRootPublicKeys,
-            initialLocalDiscoveryEnabled: discoveryEnabled,
+            initialLocalDiscoveryEnabled: startLocalDiscoveryNow,
             leute,
             connections,
             evidenceController,
@@ -1121,6 +1124,14 @@ export default class Model {
             moduleId: 'device',
             values: {discoveryEnabled: enabled}
         });
+    }
+
+    /** Activate LAN Bonjour discovery after one-time permissions setup completes. */
+    async activateLocalNetworkPermission(): Promise<void> {
+        const shouldEnable = this.lastDiscoveryEnabled ?? DEFAULT_DEVICE_SETTINGS.discoveryEnabled;
+        if (shouldEnable) {
+            this.deviceDiscovery?.setLocalDiscoveryEnabled(true);
+        }
     }
 
     async connectDiscoveredDevice(device: DiscoveredDeviceView): Promise<void> {
