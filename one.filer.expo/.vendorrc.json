@@ -120,6 +120,10 @@
   ],
   "transitivePackages": [
     {
+      "name": "@refinio/discovery.core",
+      "path": "../../one/packages/discovery.core"
+    },
+    {
       "name": "@refinio/provenance.core",
       "path": "../../one/packages/provenance.core"
     }
