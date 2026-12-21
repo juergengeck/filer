@@ -477,6 +477,7 @@ sealed class Desktop : Form {
 
         var shareActions = new FlowLayoutPanel {Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6)};
         Add(shareActions, "Refresh shares", RefreshShares);
+        Add(shareActions, "New Group…", CreateGroup);
         Add(shareActions, "Accept Share", AcceptSelectedPendingShare);
         Add(shareActions, "Decline Share", DeclineSelectedPendingShare);
         Add(shareActions, "Share Folder with Group…", ShareFolderWithGroup);
@@ -682,6 +683,7 @@ sealed class Desktop : Form {
             await Run(RefreshShares);
         }));
         sharesMenu.DropDownItems.Add(new ToolStripSeparator());
+        sharesMenu.DropDownItems.Add(new ToolStripMenuItem("New Group…", null, async delegate { await Run(CreateGroup); }));
         sharesMenu.DropDownItems.Add(new ToolStripMenuItem("Share Folder with Group…", null, async delegate { await Run(ShareFolderWithGroup); }));
         sharesMenu.DropDownItems.Add(new ToolStripMenuItem("Share GitHub Repo…", null, async delegate { await Run(BindGitHubRepo); }));
         sharesMenu.DropDownItems.Add(new ToolStripMenuItem("Sync GitHub Folder…", null, async delegate { await Run(SyncGitHubFolder); }));
@@ -966,6 +968,43 @@ sealed class Desktop : Form {
         await RefreshShares();
     }
 
+    async Task<Dictionary<string, object>> PromptCreateGroup() {
+        using (var form = new Form {Text = "New Glue-Signed Group", Width = 470, Height = 230, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent}) {
+            var hint = new Label {
+                Text = "Filer creates the canonical ONE Group and signs it with your Glue identity. Enter comma-separated Glue handles (e.g. armin, arne) or Person IDs.",
+                Left = 14, Top = 12, Width = 426, Height = 38
+            };
+            var nameBox = new TextBox {Left = 125, Top = 60, Width = 310};
+            var membersBox = new TextBox {Left = 125, Top = 96, Width = 310};
+            var ok = new Button {Text = "Create & Sign", Left = 250, Top = 142, Width = 100, DialogResult = DialogResult.OK};
+            var cancel = new Button {Text = "Cancel", Left = 358, Top = 142, Width = 77, DialogResult = DialogResult.Cancel};
+            form.Controls.AddRange(new Control[] {
+                hint,
+                new Label {Text = "Group name:", Left = 14, Top = 63, Width = 105}, nameBox,
+                new Label {Text = "Members:", Left = 14, Top = 99, Width = 105}, membersBox,
+                ok, cancel
+            });
+            form.AcceptButton = ok;
+            form.CancelButton = cancel;
+            if (form.ShowDialog(this) != DialogResult.OK) return null;
+
+            string name = nameBox.Text.Trim();
+            if (String.IsNullOrEmpty(name)) throw new InvalidOperationException("Enter a group name.");
+            var parts = membersBox.Text.Split(new[] {',', ';', ' ', '\t', '\r', '\n'}, StringSplitOptions.RemoveEmptyEntries);
+            return (Dictionary<string, object>)await runtime.Call("folders:createGroup", new {name = name, members = parts});
+        }
+    }
+
+    async Task CreateGroup() {
+        var created = await PromptCreateGroup();
+        if (created == null) return;
+        string name = Program.Text(created, "name");
+        var members = created.ContainsKey("members") ? created["members"] as IList : null;
+        int count = members != null ? members.Count : 0;
+        Notice("Created Glue-signed group \"" + name + "\" (" + count + " members).");
+        await RefreshShares();
+    }
+
     async Task ShareFolderWithGroup() {
         var mountedResp = (Dictionary<string, object>)await runtime.Call("folders:listMounted", new {});
         var groupsResp = (Dictionary<string, object>)await runtime.Call("folders:listGroups", new {});
@@ -977,8 +1016,14 @@ sealed class Desktop : Form {
         if (rawGroups != null) { foreach (Dictionary<string, object> g in rawGroups) groupsList.Add(g); }
 
         if (groupsList.Count == 0) {
-            MessageBox.Show(this, "Create a group in glue.one and mark it Trusted (with every member trusted) so it syncs to OneFiler.", "No Trusted Glue Groups Found", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            var answer = MessageBox.Show(this, "No groups exist yet. Create a new Glue-signed group now?", "No Groups Found", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+            var created = await PromptCreateGroup();
+            if (created == null) return;
+            groupsResp = (Dictionary<string, object>)await runtime.Call("folders:listGroups", new {});
+            rawGroups = groupsResp != null && groupsResp.ContainsKey("groups") ? groupsResp["groups"] as IList : null;
+            if (rawGroups != null) { foreach (Dictionary<string, object> g in rawGroups) groupsList.Add(g); }
+            if (groupsList.Count == 0) return;
         }
 
         using (var form = new Form {Text = "Share Folder with Group", Width = 470, Height = 260, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent}) {

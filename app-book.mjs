@@ -217,7 +217,7 @@ const flows = [
     journey: {
       id: 'filer.flow.folder-supply-demand',
       title: 'Share and mount a folder via Supply/Demand',
-      purpose: 'Create versioned owned folders under /Dateien, share them with a Person, living ONE Group (including Glue trusted groups), or pinned HashGroup via typed Supply/Demand, and mount accepted peer folders under /Freigaben/<owner>/<folder> with cryptographic WriterPolicy enforcement.',
+      purpose: 'Create canonical Glue-signed ONE Groups via folders:createGroup (createSignedGlueGroup in one/glue.core), create versioned owned folders under /Files, share them with a Person, living ONE Group, or pinned HashGroup via typed Supply/Demand, and mount accepted peer folders under /Freigaben/<owner>/<folder> with cryptographic WriterPolicy enforcement.',
       triggerHints: ['An owner creates or shares a folder under /Dateien, or a trusted peer or IoM device demands an available folder supply.'],
       inputRequirements: ['Initialized owner identity, AssemblyPlan, and FolderSupplyDemandCoordinator', 'Trusted peer or canonical ONE Group / HashGroup audience'],
       steps: [

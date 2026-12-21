@@ -252,6 +252,11 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
 
                     domainMenu.addItem(NSMenuItem.separator())
 
+                    let newGroupItem = NSMenuItem(title: "New Group…", action: #selector(createGroup(_:)), keyEquivalent: "")
+                    newGroupItem.target = self
+                    newGroupItem.representedObject = identifier
+                    domainMenu.addItem(newGroupItem)
+
                     let shareFolderItem = NSMenuItem(title: "Share Folder with Group…", action: #selector(shareFolderWithGroup(_:)), keyEquivalent: "")
                     shareFolderItem.target = self
                     shareFolderItem.representedObject = identifier
@@ -911,22 +916,79 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
         return container
     }
 
+    @MainActor
+    private func promptAndCreateGroup(domain: String) async throws -> [String: Any]? {
+        let nameField = NSTextField(frame: .zero)
+        nameField.placeholderString = "e.g. Refinio.net Draft"
+        let membersField = NSTextField(frame: .zero)
+        membersField.placeholderString = "armin, arne, paul, janine, gecko, konrad"
+
+        let alert = Self.createAlert()
+        alert.messageText = "New Glue-Signed Group"
+        alert.informativeText = "Enter a group name and comma-separated Glue handles (e.g. armin, arne) or Person IDs. Filer creates the canonical ONE Group and signs it with your Glue identity so it syncs to OneFiler and glue.one."
+        alert.accessoryView = Self.stackRows([
+            Self.makeLabeledRow(label: "Group name:", control: nameField),
+            Self.makeLabeledRow(label: "Members:", control: membersField),
+        ], width: 420)
+        alert.addButton(withTitle: "Create & Sign")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            throw NSError(domain: "OneFiler", code: 1, userInfo: [NSLocalizedDescriptionKey: "Enter a group name."])
+        }
+        let membersText = membersField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let members = membersText
+            .components(separatedBy: CharacterSet(charactersIn: ",;\n\t "))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return try await callFolderJson(domain: domain, method: "createGroup", params: [
+            "name": name,
+            "members": members,
+        ])
+    }
+
+    @objc private func createGroup(_ sender: NSMenuItem) {
+        guard let domain = sender.representedObject as? String else { return }
+        Task { @MainActor in
+            do {
+                guard let created = try await promptAndCreateGroup(domain: domain) else { return }
+                let name = (created["name"] as? String) ?? "Group"
+                let count = (created["members"] as? [Any])?.count ?? 0
+                let done = Self.createAlert()
+                done.messageText = "Group Created & Signed"
+                done.informativeText = "Created “\(name)” (\(count) members), signed with your Glue identity. You can now share folders or GitHub repos with this group, and it syncs to glue.one."
+                NSApp.activate(ignoringOtherApps: true)
+                done.runModal()
+            } catch {
+                self.presentError("Create Group Failed", error.localizedDescription)
+            }
+        }
+    }
+
     @objc private func shareFolderWithGroup(_ sender: NSMenuItem) {
         guard let domain = sender.representedObject as? String else { return }
         Task { @MainActor in
             do {
                 let mountedJson = try await callFolderJson(domain: domain, method: "listMounted")
-                let groupsJson = try await callFolderJson(domain: domain, method: "listGroups")
+                var groupsJson = try await callFolderJson(domain: domain, method: "listGroups")
                 let owned = (mountedJson["owned"] as? [[String: Any]]) ?? []
-                let groups = (groupsJson["groups"] as? [[String: Any]]) ?? []
+                var groups = (groupsJson["groups"] as? [[String: Any]]) ?? []
 
-                guard !groups.isEmpty else {
+                if groups.isEmpty {
                     let info = Self.createAlert()
-                    info.messageText = "No Trusted Glue Groups Found"
-                    info.informativeText = "Create a group in glue.one and mark it Trusted (with every member trusted) so it syncs to OneFiler."
+                    info.messageText = "No Groups Yet"
+                    info.informativeText = "Create a new Glue-signed group directly in OneFiler (or wait for an existing trusted glue.one group to sync)."
+                    info.addButton(withTitle: "New Group…")
+                    info.addButton(withTitle: "Cancel")
                     NSApp.activate(ignoringOtherApps: true)
-                    info.runModal()
-                    return
+                    guard info.runModal() == .alertFirstButtonReturn else { return }
+                    guard (try await promptAndCreateGroup(domain: domain)) != nil else { return }
+                    groupsJson = try await callFolderJson(domain: domain, method: "listGroups")
+                    groups = (groupsJson["groups"] as? [[String: Any]]) ?? []
+                    guard !groups.isEmpty else { return }
                 }
 
                 let folderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -943,7 +1005,8 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
                 for group in groups {
                     let name = (group["name"] as? String) ?? "Group"
                     let count = (group["members"] as? [Any])?.count ?? 0
-                    groupPopup.addItem(withTitle: "\(name) (\(count) peers)")
+                    let verified = (group["signatureValid"] as? Bool) == true ? " · signed" : ""
+                    groupPopup.addItem(withTitle: "\(name) (\(count) members\(verified))")
                 }
 
                 let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -1037,7 +1100,8 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
                 for group in groups {
                     let name = (group["name"] as? String) ?? "Group"
                     let count = (group["members"] as? [Any])?.count ?? 0
-                    groupPopup.addItem(withTitle: "\(name) (\(count) peers)")
+                    let verified = (group["signatureValid"] as? Bool) == true ? " · signed" : ""
+                    groupPopup.addItem(withTitle: "\(name) (\(count) members\(verified))")
                 }
 
                 let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
