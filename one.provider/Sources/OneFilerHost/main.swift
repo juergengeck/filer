@@ -67,6 +67,14 @@ if arguments.count > 1 {
                     throw PrivateSocket.failure("Supply an operation parameters JSON object on standard input.")
                 }
                 parameters = value
+            } else if method == "getDiagnostics" && isatty(STDIN_FILENO) == 0 {
+                if let data = try FileHandle.standardInput.read(upToCount: 65537), !data.isEmpty {
+                    guard data.count <= 65536,
+                          let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        throw PrivateSocket.failure("Supply an operation parameters JSON object on standard input.")
+                    }
+                    parameters = value
+                }
             }
             let request: [String: Any] = ["operation": operation, "request": parameters,
                                           "requestId": UUID().uuidString]
