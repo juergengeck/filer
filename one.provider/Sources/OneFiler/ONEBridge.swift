@@ -25,6 +25,17 @@ public enum FilerDeviceDecoration: String, CaseIterable {
     case denied = "one.filer.decoration.device.denied"
 }
 
+/// Finder custom actions for pending incoming share offers under `/Freigaben/Pending`.
+public enum FilerShareAction: String {
+    case accept = "one.filer.action.share.accept"
+    case decline = "one.filer.action.share.decline"
+}
+
+/// Native badge identifiers for share items declared in ExtensionInfo.plist (`NSFileProviderDecorations`).
+public enum FilerShareDecoration: String, CaseIterable {
+    case pending = "one.filer.decoration.share.pending"
+}
+
 /// Thin authenticated RPC client for the refinio.api-owned filesystem.
 public actor ONEBridge: FilerBackend {
 

@@ -9,6 +9,8 @@ final class DeviceActionTests: XCTestCase {
 
     private let mountAction = FilerDeviceAction.mount.rawValue
     private let unmountAction = FilerDeviceAction.unmount.rawValue
+    private let acceptShareAction = FilerShareAction.accept.rawValue
+    private let declineShareAction = FilerShareAction.decline.rawValue
 
     // MARK: - ExtensionInfo.plist declarations
 
@@ -30,12 +32,16 @@ final class DeviceActionTests: XCTestCase {
         for action in actions {
             byId[try XCTUnwrap(action["NSExtensionFileProviderActionIdentifier"] as? String)] = action
         }
-        XCTAssertEqual(Set(byId.keys), [mountAction, unmountAction])
+        XCTAssertEqual(Set(byId.keys), [mountAction, unmountAction, acceptShareAction, declineShareAction])
         let mountRule = try XCTUnwrap(byId[mountAction]?["NSExtensionFileProviderActionActivationRule"] as? String)
         XCTAssertTrue(mountRule.contains("userInfo.mountState == 'available'"))
         let unmountRule = try XCTUnwrap(byId[unmountAction]?["NSExtensionFileProviderActionActivationRule"] as? String)
         XCTAssertTrue(unmountRule.contains("userInfo.mountState == 'mounted'"))
         XCTAssertTrue(unmountRule.contains("userInfo.mountState == 'mounting'"))
+        let acceptShareRule = try XCTUnwrap(byId[acceptShareAction]?["NSExtensionFileProviderActionActivationRule"] as? String)
+        XCTAssertTrue(acceptShareRule.contains("userInfo.shareState == 'pending'"))
+        let declineShareRule = try XCTUnwrap(byId[declineShareAction]?["NSExtensionFileProviderActionActivationRule"] as? String)
+        XCTAssertTrue(declineShareRule.contains("userInfo.shareState == 'pending'"))
     }
 
     func testPlistDeclaresDeviceDecorations() throws {
@@ -43,7 +49,7 @@ final class DeviceActionTests: XCTestCase {
         let decorations = try XCTUnwrap(dict["NSFileProviderDecorations"] as? [[String: Any]])
         XCTAssertEqual(
             Set(decorations.compactMap { $0["Identifier"] as? String }),
-            Set(FilerDeviceDecoration.allCases.map(\.rawValue))
+            Set(FilerDeviceDecoration.allCases.map(\.rawValue) + FilerShareDecoration.allCases.map(\.rawValue))
         )
     }
 

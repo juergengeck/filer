@@ -115,6 +115,8 @@ flowchart LR
 | Canonical `FilerGlueRuntime` / `filer.core` | Shipped | Shipped | Shipped (`linux/host.mjs` + `one.fuse3`) | In-process `Model.ts` + `FilesFileSystem` | In-process `Model.ts` + `FilesFileSystem` | Shipped (`@refinio/filer.browser` SPA) |
 | `glue.one` sign-in & enrollment | Shipped (`ASWebAuthenticationSession`) | Shipped (`127.0.0.1` loopback) | Shipped (`--glue-enroll` loopback) | Shipped (mobile canonical auth) | Shipped (mobile canonical auth) | Local / Remote RPC auth (Glue passkey popup TBD) |
 | `/Files` read/write + `/Files/Geteilt` | Shipped (RW + RO shares) | Shipped (RW + RO shares) | Shipped (staged FUSE3 writes + shares) | Owned import in-app + RO Apple Files | Owned import in-app + RO Android SAF | Shipped (local IndexedDB + remote RPC) |
+| `/Dateien` & `/Freigaben` folder Supply/Demand | Shipped (`MenuBarApp` Share/Pending + Finder Accept/Decline + `folders:*`) | Shipped (`FilerDesktop` Shares & GitHub tab + nested `/Freigaben` ProjFS) | Shipped (`filer.runtime`) | Planned (UI + catalog wiring) | Planned (UI + catalog wiring) | Planned (Share/Mount UI specced) |
+| Git repo → generic `FilerFolder` integration | Shipped (`MenuBarApp` Share/Sync GitHub Repo, sandbox-safe HTTPS) | Shipped (`FilerDesktop` Share/Sync GitHub Repo + tray menu) | Shipped (`filer.runtime`) | Consumes shared `/Freigaben` generically | Consumes shared `/Freigaben` generically | Shipped (`filer.core` zero-Node `GitFolderSyncPlan`) |
 | `/Bilder`, `/Chats`, `/contacts`, `/Gesundheit` | Shipped | Shipped | Shipped (via `FilerGlueRuntime`) | `/Chats`, `/contacts`, `/Gesundheit` rendered + Apple Files | `/Chats`, `/contacts`, `/Gesundheit` rendered + Android SAF | Via remote RPC + Quick Look HTML/SVG/XLSX |
 | Native OS thumbnails (`fetchThumbnail`) | Wired (manual Finder check open) | JS bridge wired (COM shell shim TBD) | Pending desktop thumbnailer | Wired (`AppGroupSQLiteBackend`) | Wired (`openDocumentThumbnail`) | `useFilerThumbnail` + Quick Look |
 | `/ONE/devices` discovery & Slice 2 mount | Shipped (`DeviceMountedSubtreeFileSystem`) | Shipped (+ Mount/Unmount UI buttons) | Shipped (via `FilerGlueRuntime`) | Discovery + QR/URL pairing + canonical device enrollment | Discovery + QR/URL pairing + canonical device enrollment | Devices & pairing tab shipped |
@@ -127,7 +129,7 @@ flowchart LR
 
 - **Hardware & OS-specific verification:** Live macOS Finder thumbnail smoke test on `/contacts` and `/Bilder`, live Windows ProjFS + `csc.exe` build & Windows Shell `IThumbnailProvider` COM shim, live Linux kernel `libfuse3` mount verification, and signed iOS TestFlight / Android device smoke tests.
 - **Transport & mobile follow-ups:** Direct LAN QuicVC transport across desktop/mobile, Expo Phase 4 native File Provider write-back, background CHUM refresh while mobile is suspended, and per-channel trust CHUM gating.
-- **Browser & sibling app follow-ups:** In-browser CHUM + `glue.one` passkey relay login inside `@refinio/filer.browser`, chunked IndexedDB storage for multi-gigabyte BLOBs, and M1–M3 sibling app surface adoption in VGER, Fotos, and Edda. [Datatype surfaces](datatype-surfaces.md) · [Surface rollout plan](surface-app-rollout-plan.md) · [Windows update notes](windows-update.md) · [Expo README](../one.filer.expo/README.md)
+- **Browser & sibling app follow-ups:** In-browser CHUM + `glue.one` passkey relay login inside `@refinio/filer.browser`, chunked IndexedDB storage for multi-gigabyte BLOBs, end-user folder Share/Mount UI on top of `folders:*` (including Glue trusted group consumption via `folders:listGroups`), Phase 2 bidirectional Git PR-branch write-back on top of `GitFolderSyncPlan`, and M1–M3 sibling app surface adoption in VGER, Fotos, and Edda. [Datatype surfaces](datatype-surfaces.md) · [Surface rollout plan](surface-app-rollout-plan.md) · [Windows update notes](windows-update.md) · [Expo README](../one.filer.expo/README.md)
 
 ## Sign in and enroll a Filer instance with glue.one
 
@@ -260,6 +262,34 @@ flowchart TD
 ```
 
 The directory observer captures an anchor before listing, accounts for changes during the read and discards late results after navigation. Quick Look reads bounded chunks up to 8 MiB, renders HTML and SVG surface facets inside `<iframe sandbox="" srcDoc={...}>`, and parses `.xlsx` (pure Web `DecompressionStream` OOXML reader) and RFC 4180 `.csv` files into interactive, bounded multi-sheet HTML tables. [Browser app](../../one/packages/filer.browser/src/App.tsx) · [Directory hook](../../one/packages/filer.ui/src/hooks/useFilerDirectory.ts) · [Directory observer](../../one/packages/filer.ui/src/hooks/observeFilerDirectory.ts) · [Directory operations](../../one/packages/filer.ui/src/views/directory-logic.ts) · [Quick Look](../../one/packages/filer.ui/src/components/QuickLook.tsx) · [Workbook parser](../../one/packages/filer.ui/src/views/workbook-preview.ts) · [Preview tests](../../one/packages/filer.ui/src/views/quicklook-logic.test.ts) · [Browser boundary test](../../one/packages/filer.core/src/browser-boundary.test.ts)
+
+## Share and mount a folder via Supply/Demand
+
+**How does a person share a generic owned folder with a peer or trusted Glue group and mount it under `/Freigaben`?**
+
+```mermaid
+flowchart TD
+    create["Create owned FilerFolder under /Dateien with signed Assembly genesis"] --> publish["Publish FolderSupplySpec targeting Person, ONE Group, or HashGroup"]
+    publish --> demand["Peer or IoM instance submits FolderDemandSpec"]
+    demand --> gate{"Trusted, mode matches, and in audience Group?"}
+    gate -->|No| deny["Deny match and grant no root access"]
+    gate -->|Yes| mount["Grant root IdAccess, update WriterPolicy for write mode, and mount /Freigaben/<owner>/<folder>"]
+```
+
+`FilerFolder` provides a stable `(owner, folderKey)` root backed by signed `Assembly<FilerFolder>` turns, exact `FilerStoredEntry` / `BLOB` closure, and cryptographic `WriterPolicy` enforcement. `FolderSupplyDemandPlan` and `FolderSupplyDemandCoordinator` consume canonical ONE `Person`, `Group`, and `HashGroup<Person>` objects with zero Glue coupling, so any trusted Glue group synced to local ONE storage works directly as a folder audience. [FilerFolder](../../one/packages/filer.core/src/FilerFolder.ts) · [FolderSupplyDemandPlan](../../one/packages/filer.core/src/FolderSupplyDemandPlan.ts) · [MountedFoldersFileSystem](../../one/packages/filer.core/src/MountedFoldersFileSystem.ts) · [FolderSupplyDemandCoordinator](../../one/packages/filer.runtime/src/filer/FolderSupplyDemandCoordinator.ts) · [AssemblyFilerFolderCommitter](../../one/packages/filer.runtime/src/filer/AssemblyFilerFolderCommitter.ts) · [FilerFolderOperations](../../one/packages/filer.runtime/src/filer/FilerFolderOperations.ts)
+
+## Bind and share a Git repository as a generic Filer folder
+
+**How does an owner expose a GitHub repository or monorepo subpath as a generic shared Filer folder without requiring Git on peers or inside the macOS sandbox?**
+
+```mermaid
+flowchart TD
+    bind["Store owner-local GitFolderBinding (remoteUrl, ref, optional subpath; never stores tokens)"] --> fetch["GitTreeProvider resolves commit and recursive tree over HTTPS, fetching only changed Git blob SHAs"]
+    fetch --> commit["Materialize working tree (excluding .git/) into content-addressed BLOBs + signed Assembly<FilerFolder>"]
+    commit --> share["Share generically via FolderSupplyDemandCoordinator to /Dateien and group peers under /Freigaben/<owner>/<folder>"]
+```
+
+`GitFolderSyncPlan` and `createGitHubTreeProvider` run purely over standard `fetch` and `one.core` storage (zero `/usr/bin/git` subprocesses and zero Node-only imports), working identically inside the sandboxed macOS `OneFiler` host (`--jitless`), Windows, Linux, and browser. `GitFolderBinding` is denied on inbound CHUM so remote peers only ever see a standard generic `FilerFolder` under `/Freigaben/<owner>/<folder>`, and subsequent Git commits reuse unchanged `FilerStoredEntry` / `BLOB` hashes without re-downloading unchanged files. [GitFolderBinding](../../one/packages/filer.core/src/GitFolderBinding.ts) · [FolderSupplyDemandCoordinator](../../one/packages/filer.runtime/src/filer/FolderSupplyDemandCoordinator.ts) · [FilerFolderOperations](../../one/packages/filer.runtime/src/filer/FilerFolderOperations.ts) · [Filer runtime config](../../one/packages/filer.runtime/src/config.ts)
 
 ## Grant a contact access to one file
 
@@ -444,6 +474,8 @@ Run each command from the directory shown. Live Windows ProjFS mount checks requ
 | Browser landing and release | `node --test filer.browser/test/release.test.mjs` in Filer root | Landing-only availability and combined release staged with `/app/` |
 | Browser components & Quick Look workbooks | `pnpm exec vitest run` in `../one/packages/filer.ui` | Explorer directory, delta invalidations, sandboxed HTML/SVG, and `.xlsx`/`.csv` multi-sheet Quick Look tables |
 | Browser runtime boundary | `pnpm exec vitest run src/browser-boundary.test.ts` in `../one/packages/filer.core` and `pnpm exec jest --runInBand --runTestsByPath src/filer/filer-browser-boundary.test.ts` in `../one/packages/filer.runtime` | Node-free portable projection entry and browser import boundary |
+| Folder Supply/Demand & Assembly folders | `pnpm exec vitest run src/FilerFolder.test.ts src/FolderSupplyDemandPlan.test.ts src/MountedFoldersFileSystem.test.ts` in `../one/packages/filer.core` and `pnpm exec vitest run src/folder-supply-demand.integration.test.ts` in `../one/packages/filer.runtime` | `FilerFolder` versioning, `Person`/`Group`/`HashGroup` audience matching, signed `Assembly<FilerFolder>` commits, `WriterPolicy`, and `/Dateien` + `/Freigaben` mounting |
+| Git repo → generic `FilerFolder` sync | `pnpm exec vitest run src/GitFolderBinding.test.ts src/browser-boundary.test.ts` in `../one/packages/filer.core` and `pnpm exec vitest run src/folder-supply-demand.integration.test.ts src/config.test.ts` in `../one/packages/filer.runtime` | Sandbox-safe GitHub tree/blob fetch, subpath filtering, incremental blob reuse, signed `Assembly<FilerFolder>` commits, Group `/Freigaben` sharing, and owner-local binding CHUM denial |
 | Accepted file and clinical views | `pnpm exec jest --runInBand --runTestsByPath src/filer/AcceptedSharesProjection.test.ts src/filer/AcceptedHealthProjection.test.ts` in `../one/packages/filer.runtime` | Current selections, pending versions, restart and retirement |
 
 Run `pnpm test:app-book` to check package discovery, platform and journey diagrams, evidence commands and source links. Run `pnpm test:files` to build the dependencies and exercise independent instances on a disposable relay. Native mount tests require the corresponding operating system and provider. [App Book catalog](../app-book.mjs)

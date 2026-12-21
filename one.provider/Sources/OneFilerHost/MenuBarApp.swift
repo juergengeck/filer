@@ -250,6 +250,30 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
                     pairItem.isEnabled = !pairingDomains.contains(identifier)
                     domainMenu.addItem(pairItem)
 
+                    domainMenu.addItem(NSMenuItem.separator())
+
+                    let shareFolderItem = NSMenuItem(title: "Share Folder with Group…", action: #selector(shareFolderWithGroup(_:)), keyEquivalent: "")
+                    shareFolderItem.target = self
+                    shareFolderItem.representedObject = identifier
+                    domainMenu.addItem(shareFolderItem)
+
+                    let shareGitItem = NSMenuItem(title: "Share GitHub Repo…", action: #selector(bindGitHubRepo(_:)), keyEquivalent: "")
+                    shareGitItem.target = self
+                    shareGitItem.representedObject = identifier
+                    domainMenu.addItem(shareGitItem)
+
+                    let syncGitItem = NSMenuItem(title: "Sync GitHub Folders…", action: #selector(syncGitHubFolders(_:)), keyEquivalent: "")
+                    syncGitItem.target = self
+                    syncGitItem.representedObject = identifier
+                    domainMenu.addItem(syncGitItem)
+
+                    let pendingSharesItem = NSMenuItem(title: "Pending Shares…", action: #selector(reviewPendingShares(_:)), keyEquivalent: "")
+                    pendingSharesItem.target = self
+                    pendingSharesItem.representedObject = identifier
+                    domainMenu.addItem(pendingSharesItem)
+
+                    domainMenu.addItem(NSMenuItem.separator())
+
                     let renameItem = NSMenuItem(title: "Rename Domain…", action: #selector(renameDomain(_:)), keyEquivalent: "")
                     renameItem.target = self
                     renameItem.representedObject = identifier
@@ -852,6 +876,353 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
 
         let logsURL = containerURL.appendingPathComponent("logs")
         NSWorkspace.shared.open(logsURL)
+    }
+
+    // MARK: - Folder Sharing & GitHub Integration
+
+    private func callFolderJson(domain: String, method: String, parameters: [String: Any] = [:]) async throws -> [String: Any] {
+        let data = try await runtimeService.qa(domain: domain, method: method, parameters: parameters)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return json
+    }
+
+    private static func makeLabeledRow(label: String, control: NSView, labelWidth: CGFloat = 110, width: CGFloat = 380) -> NSView {
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 26))
+        let title = NSTextField(labelWithString: label)
+        title.frame = NSRect(x: 0, y: 4, width: labelWidth, height: 18)
+        title.alignment = .right
+        control.frame = NSRect(x: labelWidth + 8, y: 1, width: width - labelWidth - 8, height: 24)
+        row.addSubview(title)
+        row.addSubview(control)
+        return row
+    }
+
+    private static func stackRows(_ rows: [NSView], width: CGFloat = 380) -> NSView {
+        let spacing: CGFloat = 8
+        let height = CGFloat(rows.count) * 26 + CGFloat(max(0, rows.count - 1)) * spacing
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        for (index, row) in rows.enumerated() {
+            let y = height - CGFloat(index + 1) * 26 - CGFloat(index) * spacing
+            row.frame = NSRect(x: 0, y: y, width: width, height: 26)
+            container.addSubview(row)
+        }
+        return container
+    }
+
+    @objc private func shareFolderWithGroup(_ sender: NSMenuItem) {
+        guard let domain = sender.representedObject as? String else { return }
+        Task { @MainActor in
+            do {
+                let mountedJson = try await callFolderJson(domain: domain, method: "listMounted")
+                let groupsJson = try await callFolderJson(domain: domain, method: "listGroups")
+                let owned = (mountedJson["owned"] as? [[String: Any]]) ?? []
+                let groups = (groupsJson["groups"] as? [[String: Any]]) ?? []
+
+                guard !groups.isEmpty else {
+                    let info = Self.createAlert()
+                    info.messageText = "No Trusted Glue Groups Found"
+                    info.informativeText = "Create a group in glue.one and mark it Trusted (with every member trusted) so it syncs to OneFiler."
+                    NSApp.activate(ignoringOtherApps: true)
+                    info.runModal()
+                    return
+                }
+
+                let folderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+                for folder in owned {
+                    let label = (folder["name"] as? String) ?? (folder["folderKey"] as? String) ?? "Folder"
+                    folderPopup.addItem(withTitle: label)
+                }
+                folderPopup.addItem(withTitle: "Create new folder…")
+
+                let newFolderField = NSTextField(frame: .zero)
+                newFolderField.placeholderString = "New folder name (if creating)"
+
+                let groupPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+                for group in groups {
+                    let name = (group["name"] as? String) ?? "Group"
+                    let count = (group["members"] as? [Any])?.count ?? 0
+                    groupPopup.addItem(withTitle: "\(name) (\(count) peers)")
+                }
+
+                let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+                modePopup.addItems(withTitles: ["Read-only", "Read & Write"])
+
+                let alert = Self.createAlert()
+                alert.messageText = "Share Folder with Group"
+                alert.informativeText = "Choose an owned folder under /Files and a trusted Glue group. Group members will see the offer under /Freigaben/Pending."
+                alert.accessoryView = Self.stackRows([
+                    Self.makeLabeledRow(label: "Folder:", control: folderPopup),
+                    Self.makeLabeledRow(label: "New name:", control: newFolderField),
+                    Self.makeLabeledRow(label: "Group:", control: groupPopup),
+                    Self.makeLabeledRow(label: "Access:", control: modePopup),
+                ])
+                alert.addButton(withTitle: "Share")
+                alert.addButton(withTitle: "Cancel")
+                NSApp.activate(ignoringOtherApps: true)
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+                let groupIndex = groupPopup.indexOfSelectedItem
+                guard groupIndex >= 0, groupIndex < groups.count,
+                      let groupIdHash = groups[groupIndex]["groupIdHash"] as? String else { return }
+                let groupName = (groups[groupIndex]["name"] as? String) ?? "Group"
+                let mode = modePopup.indexOfSelectedItem == 1 ? "write" : "read"
+                let folderIndex = folderPopup.indexOfSelectedItem
+
+                if folderIndex < owned.count,
+                   let folderId = owned[folderIndex]["idHash"] as? String {
+                    let label = (owned[folderIndex]["name"] as? String) ?? (owned[folderIndex]["folderKey"] as? String) ?? "Shared"
+                    let folderKey = owned[folderIndex]["folderKey"] as? String
+                    var params: [String: Any] = [
+                        "kind": "folder",
+                        "folder": folderId,
+                        "label": label,
+                        "mode": mode,
+                        "visibility": "known-key",
+                        "audience": ["type": "group", "id": groupIdHash],
+                    ]
+                    if let folderKey { params["folderKey"] = folderKey }
+                    _ = try await callFolderJson(domain: domain, method: "publishSupply", parameters: params)
+                    let done = Self.createAlert()
+                    done.messageText = "Folder Shared"
+                    done.informativeText = "Shared '\(label)' (\(mode == "write" ? "read & write" : "read-only")) with '\(groupName)'."
+                    NSApp.activate(ignoringOtherApps: true)
+                    done.runModal()
+                } else {
+                    let name = newFolderField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else {
+                        throw NSError(domain: "OneFiler", code: 1, userInfo: [NSLocalizedDescriptionKey: "Enter a folder name to create and share."])
+                    }
+                    _ = try await callFolderJson(domain: domain, method: "createOwnedFolder", parameters: [
+                        "name": name,
+                        "supply": [
+                            "mode": mode,
+                            "visibility": "known-key",
+                            "audience": ["type": "group", "id": groupIdHash],
+                        ],
+                    ])
+                    let done = Self.createAlert()
+                    done.messageText = "Folder Created & Shared"
+                    done.informativeText = "Created '/Files/\(name)' and shared it with '\(groupName)'."
+                    NSApp.activate(ignoringOtherApps: true)
+                    done.runModal()
+                }
+            } catch {
+                self.presentErrorAlert(error)
+            }
+        }
+    }
+
+    @objc private func bindGitHubRepo(_ sender: NSMenuItem) {
+        guard let domain = sender.representedObject as? String else { return }
+        Task { @MainActor in
+            do {
+                let groupsJson = try await callFolderJson(domain: domain, method: "listGroups")
+                let groups = (groupsJson["groups"] as? [[String: Any]]) ?? []
+
+                let nameField = NSTextField(frame: .zero)
+                nameField.placeholderString = "e.g. refinio.net"
+                let repoField = NSTextField(frame: .zero)
+                repoField.placeholderString = "owner/repo or https://github.com/owner/repo"
+                let refField = NSTextField(frame: .zero)
+                refField.stringValue = "main"
+                let subpathField = NSTextField(frame: .zero)
+                subpathField.placeholderString = "Optional subfolder (leave blank for repo root)"
+                let tokenField = NSSecureTextField(frame: .zero)
+                tokenField.placeholderString = "Optional GitHub token for private repos (not stored)"
+
+                let groupPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+                groupPopup.addItem(withTitle: "Only me (private)")
+                for group in groups {
+                    let name = (group["name"] as? String) ?? "Group"
+                    let count = (group["members"] as? [Any])?.count ?? 0
+                    groupPopup.addItem(withTitle: "\(name) (\(count) peers)")
+                }
+
+                let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+                modePopup.addItems(withTitles: ["Read-only", "Read & Write"])
+
+                let alert = Self.createAlert()
+                alert.messageText = "Share GitHub Repo as Filer Folder"
+                alert.informativeText = "Materialize a GitHub repository into a generic Filer folder and optionally share it with a trusted Glue group."
+                alert.accessoryView = Self.stackRows([
+                    Self.makeLabeledRow(label: "Folder name:", control: nameField),
+                    Self.makeLabeledRow(label: "GitHub repo:", control: repoField),
+                    Self.makeLabeledRow(label: "Branch / ref:", control: refField),
+                    Self.makeLabeledRow(label: "Subpath:", control: subpathField),
+                    Self.makeLabeledRow(label: "Token:", control: tokenField),
+                    Self.makeLabeledRow(label: "Share with:", control: groupPopup),
+                    Self.makeLabeledRow(label: "Access:", control: modePopup),
+                ], width: 420)
+                alert.addButton(withTitle: "Bind & Sync")
+                alert.addButton(withTitle: "Cancel")
+                NSApp.activate(ignoringOtherApps: true)
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+                let remoteUrl = repoField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !remoteUrl.isEmpty else {
+                    throw NSError(domain: "OneFiler", code: 1, userInfo: [NSLocalizedDescriptionKey: "Enter a GitHub repository URL or owner/repo."])
+                }
+                let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let ref = refField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let subpath = subpathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let token = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                var params: [String: Any] = [
+                    "remoteUrl": remoteUrl,
+                    "ref": ref.isEmpty ? "main" : ref,
+                    "sync": true,
+                ]
+                if !name.isEmpty { params["name"] = name }
+                if !subpath.isEmpty { params["subpath"] = subpath }
+                if !token.isEmpty { params["token"] = token }
+
+                let groupSelection = groupPopup.indexOfSelectedItem
+                if groupSelection > 0, groupSelection - 1 < groups.count,
+                   let groupIdHash = groups[groupSelection - 1]["groupIdHash"] as? String {
+                    let mode = modePopup.indexOfSelectedItem == 1 ? "write" : "read"
+                    params["supply"] = [
+                        "mode": mode,
+                        "visibility": "known-key",
+                        "audience": ["type": "group", "id": groupIdHash],
+                    ]
+                }
+
+                let result = try await callFolderJson(domain: domain, method: "bindGitRepo", parameters: params)
+                let syncResult = result["syncResult"] as? [String: Any]
+                let commit = ((syncResult?["commitSha"] as? String) ?? "").prefix(8)
+                let added = (syncResult?["filesAdded"] as? Int) ?? 0
+                let done = Self.createAlert()
+                done.messageText = "GitHub Repo Synced"
+                done.informativeText = "Synced commit \(commit) (\(added) files) into /Files\(name.isEmpty ? "" : "/\(name)")."
+                NSApp.activate(ignoringOtherApps: true)
+                done.runModal()
+            } catch {
+                self.presentErrorAlert(error)
+            }
+        }
+    }
+
+    @objc private func syncGitHubFolders(_ sender: NSMenuItem) {
+        guard let domain = sender.representedObject as? String else { return }
+        Task { @MainActor in
+            do {
+                let listJson = try await callFolderJson(domain: domain, method: "listGitBindings")
+                let bindings = (listJson["bindings"] as? [[String: Any]]) ?? []
+                guard !bindings.isEmpty else {
+                    let info = Self.createAlert()
+                    info.messageText = "No GitHub Folders Bound"
+                    info.informativeText = "Use 'Share GitHub Repo…' first to bind a GitHub repository to a Filer folder."
+                    NSApp.activate(ignoringOtherApps: true)
+                    info.runModal()
+                    return
+                }
+
+                let bindingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+                for binding in bindings {
+                    let url = (binding["remoteUrl"] as? String) ?? "repo"
+                    let ref = (binding["ref"] as? String) ?? "main"
+                    let subpath = (binding["subpath"] as? String).map { " /\($0)" } ?? ""
+                    bindingPopup.addItem(withTitle: "\(url)@\(ref)\(subpath)")
+                }
+                let tokenField = NSSecureTextField(frame: .zero)
+                tokenField.placeholderString = "Optional GitHub token (private repos)"
+
+                let alert = Self.createAlert()
+                alert.messageText = "Sync GitHub Folder"
+                alert.informativeText = "Pull the latest commit from GitHub into the bound Filer folder."
+                alert.accessoryView = Self.stackRows([
+                    Self.makeLabeledRow(label: "Repository:", control: bindingPopup),
+                    Self.makeLabeledRow(label: "Token:", control: tokenField),
+                ], width: 420)
+                alert.addButton(withTitle: "Sync Now")
+                alert.addButton(withTitle: "Cancel")
+                NSApp.activate(ignoringOtherApps: true)
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+                let idx = bindingPopup.indexOfSelectedItem
+                guard idx >= 0, idx < bindings.count,
+                      let folderId = bindings[idx]["folder"] as? String else { return }
+                var params: [String: Any] = ["folder": folderId]
+                let token = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !token.isEmpty { params["token"] = token }
+
+                let syncResult = try await callFolderJson(domain: domain, method: "syncGitFolder", parameters: params)
+                let changed = (syncResult["changed"] as? Bool) ?? false
+                let commit = ((syncResult["commitSha"] as? String) ?? "").prefix(8)
+                let updated = (syncResult["filesUpdated"] as? Int) ?? 0
+                let added = (syncResult["filesAdded"] as? Int) ?? 0
+                let removed = (syncResult["filesRemoved"] as? Int) ?? 0
+
+                let done = Self.createAlert()
+                done.messageText = changed ? "GitHub Folder Updated" : "Already Up to Date"
+                done.informativeText = changed
+                    ? "Synced commit \(commit): +\(added) added, \(updated) updated, \(removed) removed."
+                    : "Folder is already at commit \(commit)."
+                NSApp.activate(ignoringOtherApps: true)
+                done.runModal()
+            } catch {
+                self.presentErrorAlert(error)
+            }
+        }
+    }
+
+    @objc private func reviewPendingShares(_ sender: NSMenuItem) {
+        guard let domain = sender.representedObject as? String else { return }
+        Task { @MainActor in
+            do {
+                let pendingJson = try await callFolderJson(domain: domain, method: "listPendingShares")
+                let shares = (pendingJson["shares"] as? [[String: Any]]) ?? []
+                guard !shares.isEmpty else {
+                    let info = Self.createAlert()
+                    info.messageText = "No Pending Shares"
+                    info.informativeText = "Incoming folder shares from trusted peers or Glue groups also appear under /Freigaben/Pending in Finder."
+                    NSApp.activate(ignoringOtherApps: true)
+                    info.runModal()
+                    return
+                }
+
+                let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+                for share in shares {
+                    let from = (share["counterpartName"] as? String) ?? "Peer"
+                    let label = (share["label"] as? String) ?? "Folder"
+                    let mode = (share["mode"] as? String) == "write" ? "read & write" : "read-only"
+                    popup.addItem(withTitle: "\(from) — \(label) (\(mode))")
+                }
+
+                let alert = Self.createAlert()
+                alert.messageText = "Pending Incoming Shares"
+                alert.informativeText = "Accepting mounts the shared folder under /Freigaben in Finder."
+                alert.accessoryView = Self.stackRows([
+                    Self.makeLabeledRow(label: "Offer:", control: popup),
+                ], width: 420)
+                alert.addButton(withTitle: "Accept Share")
+                alert.addButton(withTitle: "Decline Share")
+                alert.addButton(withTitle: "Cancel")
+                NSApp.activate(ignoringOtherApps: true)
+                let response = alert.runModal()
+                guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+
+                let idx = popup.indexOfSelectedItem
+                guard idx >= 0, idx < shares.count,
+                      let supplyKey = shares[idx]["supplyKey"] as? String else { return }
+                let label = (shares[idx]["label"] as? String) ?? "Folder"
+
+                if response == .alertFirstButtonReturn {
+                    _ = try await callFolderJson(domain: domain, method: "acceptPendingShare", parameters: ["supplyKey": supplyKey])
+                    let done = Self.createAlert()
+                    done.messageText = "Share Accepted"
+                    done.informativeText = "Accepted '\(label)'. It will mount under /Freigaben as soon as sync completes."
+                    NSApp.activate(ignoringOtherApps: true)
+                    done.runModal()
+                } else {
+                    _ = try await callFolderJson(domain: domain, method: "declinePendingShare", parameters: ["supplyKey": supplyKey])
+                }
+            } catch {
+                self.presentErrorAlert(error)
+            }
+        }
     }
 
     @objc private func quit() {

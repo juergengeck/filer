@@ -215,6 +215,64 @@ const flows = [
   },
   {
     journey: {
+      id: 'filer.flow.folder-supply-demand',
+      title: 'Share and mount a folder via Supply/Demand',
+      purpose: 'Create versioned owned folders under /Dateien, share them with a Person, living ONE Group (including Glue trusted groups), or pinned HashGroup via typed Supply/Demand, and mount accepted peer folders under /Freigaben/<owner>/<folder> with cryptographic WriterPolicy enforcement.',
+      triggerHints: ['An owner creates or shares a folder under /Dateien, or a trusted peer or IoM device demands an available folder supply.'],
+      inputRequirements: ['Initialized owner identity, AssemblyPlan, and FolderSupplyDemandCoordinator', 'Trusted peer or canonical ONE Group / HashGroup audience'],
+      steps: [
+        {id: 'create', title: 'Create an owned FilerFolder', actorRole: 'Folder owner and AssemblyFilerFolderCommitter', intent: 'Initialize a stable (owner, folderKey) FilerFolder under /Dateien with a signed Assembly genesis and initial WriterPolicy.'},
+        {id: 'publish', title: 'Publish typed folder Supply', actorRole: 'FolderSupplyDemandPlan', intent: 'Store a FolderSupplySpec targeting a Person, living ONE Group, or HashGroup with read or write mode and visibility.'},
+        {id: 'demand', title: 'Evaluate peer or IoM Demand', actorRole: 'FolderSupplyDemandCoordinator', intent: 'Match incoming FolderDemandSpec against trust level, mode, and resolved group membership fail-closed.'},
+        {id: 'mount', title: 'Grant root access and mount /Freigaben', actorRole: 'Coordinator and MountedFoldersFileSystem', intent: 'Grant single-root IdAccess, advance WriterPolicy for write matches, and project the folder under /Freigaben/<owner>/<folder>.'},
+      ],
+      outputContracts: ['Untrusted or non-member demanders are denied and receive no root access.', 'Write-mode turns enforce cryptographic WriterPolicy and causal Assembly predecessors.'],
+      verificationChecks: ['IoM and Group supplies enforce trust, mode, and audience membership before granting root access or writer rights.', 'Withdrawing a supply or demand cleanly unmounts or stops new grants without corrupting owned entries.'],
+      sourceRefs: [platformRef('filer.core/src/FilerFolder.ts'), platformRef('filer.core/src/FolderSupplyDemandPlan.ts'), platformRef('filer.core/src/MountedFoldersFileSystem.ts'), platformRef('filer.runtime/src/filer/FolderSupplyDemandCoordinator.ts'), platformRef('filer.runtime/src/filer/AssemblyFilerFolderCommitter.ts'), platformRef('filer.runtime/src/filer/FilerFolderOperations.ts')],
+    },
+    evidence: [{
+      id: 'filer.test.folder-supply-demand-plan', kind: 'test', cwd: '../one/packages/filer.core',
+      command: 'pnpm exec vitest run src/FilerFolder.test.ts src/FolderSupplyDemandPlan.test.ts src/MountedFoldersFileSystem.test.ts',
+      sourceRefs: [platformRef('filer.core/src/FilerFolder.test.ts'), platformRef('filer.core/src/FolderSupplyDemandPlan.test.ts'), platformRef('filer.core/src/MountedFoldersFileSystem.test.ts')],
+      verifies: ['FilerFolder versioning, FolderSupplySpec/FolderDemandSpec matching with Person/Group/HashGroup audiences, and /Dateien + /Freigaben mounting.'],
+    }, {
+      id: 'filer.test.folder-supply-demand-integration', kind: 'test', cwd: '../one/packages/filer.runtime',
+      command: 'pnpm exec vitest run src/folder-supply-demand.integration.test.ts',
+      sourceRefs: [platformRef('filer.runtime/src/folder-supply-demand.integration.test.ts'), platformRef('filer.runtime/src/filer/FolderSupplyDemandCoordinator.ts'), platformRef('filer.runtime/src/filer/AssemblyFilerFolderCommitter.ts')],
+      verifies: ['End-to-end signed Assembly<FilerFolder> commits, WriterPolicy enforcement across IoM and Group audiences, fail-closed admission, and withdrawal.'],
+    }],
+  },
+  {
+    journey: {
+      id: 'filer.flow.git-folder-sync',
+      title: 'Bind and share a Git repository as a generic Filer folder',
+      purpose: 'Materialize a remote Git repository (e.g. GitHub) or monorepo subpath into a generic FilerFolder via sandbox-safe HTTPS fetch, commit signed Assembly turns incrementally, and share the folder with peers or trusted Glue groups with zero Git coupling on receivers.',
+      triggerHints: ['An owner invokes folders:bindGitRepo or folders:syncGitFolder to publish a Git repository or subpath as a shared Filer folder.'],
+      inputRequirements: ['Initialized owner identity and FolderSupplyDemandCoordinator', 'GitHub repository URL or owner/repo shorthand, branch/ref, optional subpath, and optional bearer token for private repos'],
+      steps: [
+        {id: 'bind', title: 'Bind repo metadata locally', actorRole: 'GitFolderSyncPlan', intent: 'Validate remote URL, ref, and traversal-safe subpath, storing an owner-local GitFolderBinding without persisting credentials.'},
+        {id: 'fetch', title: 'Resolve commit and changed blobs over HTTPS', actorRole: 'GitTreeProvider', intent: 'Resolve the remote commit and recursive tree over HTTPS (no /usr/bin/git subprocess), fetching only blobs whose Git SHA changed.'},
+        {id: 'commit', title: 'Materialize working tree into FilerFolder', actorRole: 'AssemblyFilerFolderCommitter', intent: 'Store content-addressed BLOBs and FilerStoredEntry objects (excluding .git/) and commit one atomic signed Assembly<FilerFolder> turn.'},
+        {id: 'share', title: 'Share generically via Supply/Demand', actorRole: 'FolderSupplyDemandCoordinator', intent: 'Serve the resulting generic FilerFolder under /Dateien and to trusted peers or Glue groups under /Freigaben/<owner>/<folder>.'},
+      ],
+      outputContracts: ['GitFolderBinding stays strictly owner-local and is denied on inbound CHUM.', 'Remote peers read normal files under /Freigaben with zero Git tooling or credentials.', 'Unchanged Git commits and unchanged file SHAs skip redundant blob downloads and commits.'],
+      verificationChecks: ['URL parsing and subpath normalization reject traversal and .git paths.', 'createGitHubTreeProvider resolves commits, subpaths, and raw blobs over fetch without shelling out.', 'End-to-end Git bind + Group supply syncs updated commits cleanly to /Freigaben.'],
+      sourceRefs: [platformRef('filer.core/src/GitFolderBinding.ts'), platformRef('filer.runtime/src/filer/FolderSupplyDemandCoordinator.ts'), platformRef('filer.runtime/src/filer/FilerFolderOperations.ts'), platformRef('filer.runtime/src/config.ts')],
+    },
+    evidence: [{
+      id: 'filer.test.git-folder-binding', kind: 'test', cwd: '../one/packages/filer.core',
+      command: 'pnpm exec vitest run src/GitFolderBinding.test.ts src/browser-boundary.test.ts',
+      sourceRefs: [platformRef('filer.core/src/GitFolderBinding.test.ts'), platformRef('filer.core/src/GitFolderBinding.ts'), platformRef('filer.core/src/browser-boundary.test.ts')],
+      verifies: ['GitHub URL/subpath validation, sandbox-safe fetch tree/blob resolution, incremental blob reuse, updates, deletions, and browser-safe zero-Node exports.'],
+    }, {
+      id: 'filer.test.git-folder-group-share', kind: 'test', cwd: '../one/packages/filer.runtime',
+      command: 'pnpm exec vitest run src/folder-supply-demand.integration.test.ts src/config.test.ts',
+      sourceRefs: [platformRef('filer.runtime/src/folder-supply-demand.integration.test.ts'), platformRef('filer.runtime/src/config.test.ts'), platformRef('filer.runtime/src/filer/FolderSupplyDemandCoordinator.ts')],
+      verifies: ['End-to-end Git repo subpath binding into signed Assembly<FilerFolder>, Group Supply/Demand sharing into /Freigaben, incremental v2 Git sync, and owner-local GitFolderBinding CHUM denial.'],
+    }],
+  },
+  {
+    journey: {
       id: 'filer.flow.grant-object', title: 'Grant a contact access to one file',
       purpose: 'Grant a contact access to the exact file and preserve the provenance of a received copy.',
       triggerHints: ['A person drops a contact vCard into Shared with at the headless endpoint.'],

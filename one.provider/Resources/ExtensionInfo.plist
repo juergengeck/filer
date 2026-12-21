@@ -68,6 +68,22 @@
 				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.mountState == 'mounted' OR $item.userInfo.mountState == 'mounting').@count == fileproviderItems.@count AND fileproviderItems.@count &gt; 0</string>
 			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>one.filer.action.share.accept</string>
+				<key>NSExtensionFileProviderActionTitle</key>
+				<string>Accept Share</string>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.shareState == 'pending').@count == fileproviderItems.@count AND fileproviderItems.@count &gt; 0</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>one.filer.action.share.decline</string>
+				<key>NSExtensionFileProviderActionTitle</key>
+				<string>Decline Share</string>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.userInfo.shareState == 'pending').@count == fileproviderItems.@count AND fileproviderItems.@count &gt; 0</string>
+			</dict>
 		</array>
 		<key>NSFileProviderDecorations</key>
 		<array>
@@ -108,6 +124,14 @@
 				<string>one.filer.decoration.device.denied</string>
 				<key>Label</key>
 				<string>Denied</string>
+				<key>Category</key>
+				<string>Sharing</string>
+			</dict>
+			<dict>
+				<key>Identifier</key>
+				<string>one.filer.decoration.share.pending</string>
+				<key>Label</key>
+				<string>Pending</string>
 				<key>Category</key>
 				<string>Sharing</string>
 			</dict>

@@ -426,9 +426,12 @@ sealed class Desktop : Form {
     Runtime runtime;
     Dictionary<string, object> config;
     readonly List<Dictionary<string, object>> cachedDevices = new List<Dictionary<string, object>>();
+    readonly List<Dictionary<string, object>> cachedPendingShares = new List<Dictionary<string, object>>();
     readonly Label status = new Label {AutoSize = true, Text = "Starting...", Margin = new Padding(8, 6, 4, 4)};
     readonly ListBox errors = new ListBox {Dock = DockStyle.Bottom, Height = 90};
+    readonly TabControl tabs = new TabControl {Dock = DockStyle.Fill};
     readonly ListView devices = new ListView {Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false};
+    readonly ListView shares = new ListView {Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false};
     readonly NotifyIcon tray = new NotifyIcon {Visible = true};
     readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
     Icon currentTrayIcon;
@@ -458,15 +461,35 @@ sealed class Desktop : Form {
         Add(actions, "Sign in with glue.one…", delegate { BeginGlueSignIn(); return Task.FromResult(true); });
         Add(actions, "Pair device…", PairDevice);
         Add(actions, "Settings…", async delegate { if (Setup()) await Restart(); });
-        Add(actions, "Refresh devices", RefreshDevices);
-        Add(actions, "Mount device", MountSelectedDevice);
-        Add(actions, "Unmount device", UnmountSelectedDevice);
-        Add(actions, "Rename device", RenameDevice);
-        Add(actions, "Forget device", ForgetDevice);
         Add(actions, "Restart", Restart);
         actions.Controls.Add(status);
+
+        var deviceActions = new FlowLayoutPanel {Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6)};
+        Add(deviceActions, "Refresh devices", RefreshDevices);
+        Add(deviceActions, "Mount device", MountSelectedDevice);
+        Add(deviceActions, "Unmount device", UnmountSelectedDevice);
+        Add(deviceActions, "Rename device", RenameDevice);
+        Add(deviceActions, "Forget device", ForgetDevice);
         devices.Columns.Add("Device", 220); devices.Columns.Add("Platform", 90); devices.Columns.Add("OS", 140); devices.Columns.Add("App", 110); devices.Columns.Add("Connection", 130);
-        Controls.Add(devices); Controls.Add(errors); Controls.Add(actions);
+        var devicesTab = new TabPage("Devices");
+        devicesTab.Controls.Add(devices);
+        devicesTab.Controls.Add(deviceActions);
+
+        var shareActions = new FlowLayoutPanel {Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6)};
+        Add(shareActions, "Refresh shares", RefreshShares);
+        Add(shareActions, "Accept Share", AcceptSelectedPendingShare);
+        Add(shareActions, "Decline Share", DeclineSelectedPendingShare);
+        Add(shareActions, "Share Folder with Group…", ShareFolderWithGroup);
+        Add(shareActions, "Share GitHub Repo…", BindGitHubRepo);
+        Add(shareActions, "Sync GitHub Folder…", SyncGitHubFolder);
+        shares.Columns.Add("Status", 95); shares.Columns.Add("Source / Owner", 170); shares.Columns.Add("Folder", 220); shares.Columns.Add("Access / Details", 200);
+        var sharesTab = new TabPage("Shares & GitHub");
+        sharesTab.Controls.Add(shares);
+        sharesTab.Controls.Add(shareActions);
+
+        tabs.TabPages.Add(devicesTab);
+        tabs.TabPages.Add(sharesTab);
+        Controls.Add(tabs); Controls.Add(errors); Controls.Add(actions);
 
         UpdateTrayIcon();
         trayMenu.Opening += delegate {
@@ -633,7 +656,7 @@ sealed class Desktop : Form {
         if (config != null) {
             string mount = Program.Text(config, "mountPoint");
             var foldersMenu = new ToolStripMenuItem("Browse Folders");
-            foreach (string sub in new [] {"Bilder", "Chats", "Files", "ONE"}) {
+            foreach (string sub in new [] {"Bilder", "Chats", "Files", "Freigaben", "ONE"}) {
                 string folderName = sub;
                 var item = new ToolStripMenuItem(folderName, null, async delegate {
                     await Run(delegate { OpenFolder(folderName); return Task.FromResult(true); });
@@ -647,6 +670,22 @@ sealed class Desktop : Form {
         var pairItem = new ToolStripMenuItem(pairing ? "Pairing…" : "Pair with Another Device…", null, async delegate { await Run(PairDevice); });
         pairItem.Enabled = !pairing && runtime != null && runtime.Running;
         trayMenu.Items.Add(pairItem);
+
+        string sharesTitle = cachedPendingShares.Count > 0
+            ? "Shares & GitHub (" + cachedPendingShares.Count + " pending)"
+            : "Shares & GitHub";
+        var sharesMenu = new ToolStripMenuItem(sharesTitle);
+        sharesMenu.Enabled = runtime != null && runtime.Running;
+        sharesMenu.DropDownItems.Add(new ToolStripMenuItem("Open Shares & Pending…", null, async delegate {
+            tabs.SelectedIndex = 1;
+            ShowManagementWindow();
+            await Run(RefreshShares);
+        }));
+        sharesMenu.DropDownItems.Add(new ToolStripSeparator());
+        sharesMenu.DropDownItems.Add(new ToolStripMenuItem("Share Folder with Group…", null, async delegate { await Run(ShareFolderWithGroup); }));
+        sharesMenu.DropDownItems.Add(new ToolStripMenuItem("Share GitHub Repo…", null, async delegate { await Run(BindGitHubRepo); }));
+        sharesMenu.DropDownItems.Add(new ToolStripMenuItem("Sync GitHub Folder…", null, async delegate { await Run(SyncGitHubFolder); }));
+        trayMenu.Items.Add(sharesMenu);
 
         var devicesMenu = new ToolStripMenuItem("Devices (" + cachedDevices.Count + ")");
         if (cachedDevices.Count == 0) {
@@ -813,9 +852,11 @@ sealed class Desktop : Form {
         if (runtime != null) { UpdateStatus("Stopping..."); await runtime.Stop(); runtime.Dispose(); }
         devices.Items.Clear();
         cachedDevices.Clear();
+        shares.Items.Clear();
+        cachedPendingShares.Clear();
         Program.Validate(config, profile);
         runtime = new Runtime(); runtime.Notice += Notice; UpdateStatus("Starting...");
-        await runtime.Start(config); UpdateStatus("Running"); await RefreshDevices();
+        await runtime.Start(config); UpdateStatus("Running"); await RefreshDevices(); await RefreshShares();
     }
 
     async Task RefreshDevices() {
@@ -853,6 +894,270 @@ sealed class Desktop : Form {
         string name = Program.Text(item, "name");
         await runtime.Call("filer:performAction", new {actionId = "one.filer.action.device.unmount", path = "/ONE/devices/" + name});
         await RefreshDevices();
+    }
+
+    async Task RefreshShares() {
+        if (runtime == null || !runtime.Running) return;
+        var pendingResp = (Dictionary<string, object>)await runtime.Call("folders:listPendingShares", new {});
+        var mountedResp = (Dictionary<string, object>)await runtime.Call("folders:listMounted", new {});
+        shares.Items.Clear();
+        cachedPendingShares.Clear();
+
+        var pendingList = pendingResp != null && pendingResp.ContainsKey("shares") ? pendingResp["shares"] as IList : null;
+        if (pendingList != null) {
+            foreach (Dictionary<string, object> item in pendingList) {
+                cachedPendingShares.Add(item);
+                var row = new ListViewItem("Pending") {Tag = item};
+                row.SubItems.Add(Program.Text(item, "counterpartName"));
+                row.SubItems.Add(Program.Text(item, "label"));
+                row.SubItems.Add(Program.Text(item, "mode") == "write" ? "read & write (offer)" : "read-only (offer)");
+                shares.Items.Add(row);
+            }
+        }
+        var sharedList = mountedResp != null && mountedResp.ContainsKey("shared") ? mountedResp["shared"] as IList : null;
+        if (sharedList != null) {
+            foreach (Dictionary<string, object> item in sharedList) {
+                var row = new ListViewItem("Shared") {Tag = item};
+                string ownerText = Program.Text(item, "owner");
+                row.SubItems.Add(ownerText.Length > 12 ? ownerText.Substring(0, 12) : ownerText);
+                string label = Program.Text(item, "name");
+                if (String.IsNullOrEmpty(label)) label = Program.Text(item, "folderKey");
+                row.SubItems.Add(label);
+                row.SubItems.Add("Mounted in /Freigaben");
+                shares.Items.Add(row);
+            }
+        }
+        var ownedList = mountedResp != null && mountedResp.ContainsKey("owned") ? mountedResp["owned"] as IList : null;
+        if (ownedList != null) {
+            foreach (Dictionary<string, object> item in ownedList) {
+                var row = new ListViewItem("Owned") {Tag = item};
+                row.SubItems.Add("Local (/Files)");
+                string label = Program.Text(item, "name");
+                if (String.IsNullOrEmpty(label)) label = Program.Text(item, "folderKey");
+                row.SubItems.Add(label);
+                row.SubItems.Add("Owned folder");
+                shares.Items.Add(row);
+            }
+        }
+    }
+
+    Dictionary<string, object> SelectedPendingShare() {
+        if (shares.SelectedItems.Count != 1) throw new Exception("Select a pending share offer first.");
+        var item = shares.SelectedItems[0].Tag as Dictionary<string, object>;
+        if (item == null || String.IsNullOrEmpty(Program.Text(item, "supplyKey"))) {
+            throw new Exception("The selected row is not a pending incoming share offer.");
+        }
+        return item;
+    }
+
+    async Task AcceptSelectedPendingShare() {
+        var item = SelectedPendingShare();
+        string supplyKey = Program.Text(item, "supplyKey");
+        string label = Program.Text(item, "label");
+        await runtime.Call("folders:acceptPendingShare", new {supplyKey = supplyKey});
+        await RefreshShares();
+        tray.ShowBalloonTip(5000, "OneFiler Share Accepted", "Accepted '" + label + "'. It will mount under Freigaben as soon as sync completes.", ToolTipIcon.Info);
+    }
+
+    async Task DeclineSelectedPendingShare() {
+        var item = SelectedPendingShare();
+        string supplyKey = Program.Text(item, "supplyKey");
+        await runtime.Call("folders:declinePendingShare", new {supplyKey = supplyKey});
+        await RefreshShares();
+    }
+
+    async Task ShareFolderWithGroup() {
+        var mountedResp = (Dictionary<string, object>)await runtime.Call("folders:listMounted", new {});
+        var groupsResp = (Dictionary<string, object>)await runtime.Call("folders:listGroups", new {});
+        var ownedList = new List<Dictionary<string, object>>();
+        var rawOwned = mountedResp != null && mountedResp.ContainsKey("owned") ? mountedResp["owned"] as IList : null;
+        if (rawOwned != null) { foreach (Dictionary<string, object> o in rawOwned) ownedList.Add(o); }
+        var groupsList = new List<Dictionary<string, object>>();
+        var rawGroups = groupsResp != null && groupsResp.ContainsKey("groups") ? groupsResp["groups"] as IList : null;
+        if (rawGroups != null) { foreach (Dictionary<string, object> g in rawGroups) groupsList.Add(g); }
+
+        if (groupsList.Count == 0) {
+            MessageBox.Show(this, "Create a group in glue.one and mark it Trusted (with every member trusted) so it syncs to OneFiler.", "No Trusted Glue Groups Found", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using (var form = new Form {Text = "Share Folder with Group", Width = 470, Height = 260, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent}) {
+            var folderBox = new ComboBox {Left = 125, Top = 18, Width = 310, DropDownStyle = ComboBoxStyle.DropDownList};
+            foreach (var o in ownedList) {
+                string label = Program.Text(o, "name");
+                if (String.IsNullOrEmpty(label)) label = Program.Text(o, "folderKey");
+                folderBox.Items.Add(label);
+            }
+            folderBox.Items.Add("Create new folder…");
+            folderBox.SelectedIndex = 0;
+
+            var newNameBox = new TextBox {Left = 125, Top = 52, Width = 310};
+            var groupBox = new ComboBox {Left = 125, Top = 86, Width = 310, DropDownStyle = ComboBoxStyle.DropDownList};
+            foreach (var g in groupsList) {
+                var members = g.ContainsKey("members") ? g["members"] as IList : null;
+                int count = members != null ? members.Count : 0;
+                groupBox.Items.Add(Program.Text(g, "name") + " (" + count + " peers)");
+            }
+            groupBox.SelectedIndex = 0;
+
+            var modeBox = new ComboBox {Left = 125, Top = 120, Width = 310, DropDownStyle = ComboBoxStyle.DropDownList};
+            modeBox.Items.Add("Read-only");
+            modeBox.Items.Add("Read & Write");
+            modeBox.SelectedIndex = 0;
+
+            var ok = new Button {Text = "Share", Left = 270, Top = 170, Width = 80, DialogResult = DialogResult.OK};
+            var cancel = new Button {Text = "Cancel", Left = 355, Top = 170, Width = 80, DialogResult = DialogResult.Cancel};
+            form.Controls.AddRange(new Control[] {
+                new Label {Text = "Folder:", Left = 16, Top = 21, Width = 104}, folderBox,
+                new Label {Text = "New name:", Left = 16, Top = 55, Width = 104}, newNameBox,
+                new Label {Text = "Group:", Left = 16, Top = 89, Width = 104}, groupBox,
+                new Label {Text = "Access:", Left = 16, Top = 123, Width = 104}, modeBox,
+                ok, cancel
+            });
+            form.AcceptButton = ok; form.CancelButton = cancel;
+            if (form.ShowDialog(this) != DialogResult.OK) return;
+
+            var group = groupsList[groupBox.SelectedIndex];
+            string groupIdHash = Program.Text(group, "groupIdHash");
+            string groupName = Program.Text(group, "name");
+            string mode = modeBox.SelectedIndex == 1 ? "write" : "read";
+
+            if (folderBox.SelectedIndex < ownedList.Count) {
+                var owned = ownedList[folderBox.SelectedIndex];
+                string label = Program.Text(owned, "name");
+                if (String.IsNullOrEmpty(label)) label = Program.Text(owned, "folderKey");
+                await runtime.Call("folders:publishSupply", new {
+                    kind = "folder",
+                    folder = Program.Text(owned, "idHash"),
+                    folderKey = Program.Text(owned, "folderKey"),
+                    label = label,
+                    mode = mode,
+                    visibility = "known-key",
+                    audience = new {type = "group", id = groupIdHash}
+                });
+                tray.ShowBalloonTip(5000, "Folder Shared", "Shared '" + label + "' with '" + groupName + "'.", ToolTipIcon.Info);
+            } else {
+                string newName = newNameBox.Text.Trim();
+                if (String.IsNullOrEmpty(newName)) throw new Exception("Enter a folder name to create and share.");
+                await runtime.Call("folders:createOwnedFolder", new {
+                    name = newName,
+                    supply = new {
+                        mode = mode,
+                        visibility = "known-key",
+                        audience = new {type = "group", id = groupIdHash}
+                    }
+                });
+                tray.ShowBalloonTip(5000, "Folder Created & Shared", "Created '/Files/" + newName + "' and shared it with '" + groupName + "'.", ToolTipIcon.Info);
+            }
+            await RefreshShares();
+        }
+    }
+
+    async Task BindGitHubRepo() {
+        var groupsResp = (Dictionary<string, object>)await runtime.Call("folders:listGroups", new {});
+        var groupsList = new List<Dictionary<string, object>>();
+        var rawGroups = groupsResp != null && groupsResp.ContainsKey("groups") ? groupsResp["groups"] as IList : null;
+        if (rawGroups != null) { foreach (Dictionary<string, object> g in rawGroups) groupsList.Add(g); }
+
+        using (var form = new Form {Text = "Share GitHub Repo as Filer Folder", Width = 500, Height = 355, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent}) {
+            var nameBox = new TextBox {Left = 135, Top = 18, Width = 330};
+            var repoBox = new TextBox {Left = 135, Top = 52, Width = 330};
+            var refBox = new TextBox {Left = 135, Top = 86, Width = 330, Text = "main"};
+            var subpathBox = new TextBox {Left = 135, Top = 120, Width = 330};
+            var tokenBox = new TextBox {Left = 135, Top = 154, Width = 330, UseSystemPasswordChar = true};
+
+            var groupBox = new ComboBox {Left = 135, Top = 188, Width = 330, DropDownStyle = ComboBoxStyle.DropDownList};
+            groupBox.Items.Add("Only me (private)");
+            foreach (var g in groupsList) {
+                var members = g.ContainsKey("members") ? g["members"] as IList : null;
+                int count = members != null ? members.Count : 0;
+                groupBox.Items.Add(Program.Text(g, "name") + " (" + count + " peers)");
+            }
+            groupBox.SelectedIndex = 0;
+
+            var modeBox = new ComboBox {Left = 135, Top = 222, Width = 330, DropDownStyle = ComboBoxStyle.DropDownList};
+            modeBox.Items.Add("Read-only");
+            modeBox.Items.Add("Read & Write");
+            modeBox.SelectedIndex = 0;
+
+            var ok = new Button {Text = "Bind & Sync", Left = 285, Top = 270, Width = 90, DialogResult = DialogResult.OK};
+            var cancel = new Button {Text = "Cancel", Left = 385, Top = 270, Width = 80, DialogResult = DialogResult.Cancel};
+            form.Controls.AddRange(new Control[] {
+                new Label {Text = "Folder name:", Left = 16, Top = 21, Width = 114}, nameBox,
+                new Label {Text = "GitHub repo:", Left = 16, Top = 55, Width = 114}, repoBox,
+                new Label {Text = "Branch / ref:", Left = 16, Top = 89, Width = 114}, refBox,
+                new Label {Text = "Subpath (opt.):", Left = 16, Top = 123, Width = 114}, subpathBox,
+                new Label {Text = "Token (opt.):", Left = 16, Top = 157, Width = 114}, tokenBox,
+                new Label {Text = "Share with:", Left = 16, Top = 191, Width = 114}, groupBox,
+                new Label {Text = "Access:", Left = 16, Top = 225, Width = 114}, modeBox,
+                ok, cancel
+            });
+            form.AcceptButton = ok; form.CancelButton = cancel;
+            if (form.ShowDialog(this) != DialogResult.OK) return;
+
+            string remoteUrl = repoBox.Text.Trim();
+            if (String.IsNullOrEmpty(remoteUrl)) throw new Exception("Enter a GitHub repository URL or owner/repo.");
+            var payload = new Dictionary<string, object> {
+                {"remoteUrl", remoteUrl},
+                {"ref", String.IsNullOrWhiteSpace(refBox.Text) ? "main" : refBox.Text.Trim()},
+                {"sync", true}
+            };
+            if (!String.IsNullOrWhiteSpace(nameBox.Text)) payload["name"] = nameBox.Text.Trim();
+            if (!String.IsNullOrWhiteSpace(subpathBox.Text)) payload["subpath"] = subpathBox.Text.Trim();
+            if (!String.IsNullOrWhiteSpace(tokenBox.Text)) payload["token"] = tokenBox.Text.Trim();
+            if (groupBox.SelectedIndex > 0 && groupBox.SelectedIndex - 1 < groupsList.Count) {
+                var group = groupsList[groupBox.SelectedIndex - 1];
+                payload["supply"] = new Dictionary<string, object> {
+                    {"mode", modeBox.SelectedIndex == 1 ? "write" : "read"},
+                    {"visibility", "known-key"},
+                    {"audience", new Dictionary<string, object> {{"type", "group"}, {"id", Program.Text(group, "groupIdHash")}}}
+                };
+            }
+            var result = (Dictionary<string, object>)await runtime.Call("folders:bindGitRepo", payload);
+            var syncResult = result != null && result.ContainsKey("syncResult") ? result["syncResult"] as Dictionary<string, object> : null;
+            string commit = Program.Text(syncResult, "commitSha");
+            if (commit.Length > 8) commit = commit.Substring(0, 8);
+            tray.ShowBalloonTip(5000, "GitHub Repo Synced", "Synced commit " + commit + " into OneFiler.", ToolTipIcon.Info);
+            await RefreshShares();
+        }
+    }
+
+    async Task SyncGitHubFolder() {
+        var listResp = (Dictionary<string, object>)await runtime.Call("folders:listGitBindings", new {});
+        var bindings = new List<Dictionary<string, object>>();
+        var rawBindings = listResp != null && listResp.ContainsKey("bindings") ? listResp["bindings"] as IList : null;
+        if (rawBindings != null) { foreach (Dictionary<string, object> b in rawBindings) bindings.Add(b); }
+        if (bindings.Count == 0) {
+            MessageBox.Show(this, "Use 'Share GitHub Repo…' first to bind a GitHub repository to a Filer folder.", "No GitHub Folders Bound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using (var form = new Form {Text = "Sync GitHub Folder", Width = 480, Height = 195, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent}) {
+            var repoBox = new ComboBox {Left = 115, Top = 18, Width = 335, DropDownStyle = ComboBoxStyle.DropDownList};
+            foreach (var b in bindings) {
+                string sub = Program.Text(b, "subpath");
+                repoBox.Items.Add(Program.Text(b, "remoteUrl") + "@" + Program.Text(b, "ref") + (String.IsNullOrEmpty(sub) ? "" : " /" + sub));
+            }
+            repoBox.SelectedIndex = 0;
+            var tokenBox = new TextBox {Left = 115, Top = 54, Width = 335, UseSystemPasswordChar = true};
+            var ok = new Button {Text = "Sync Now", Left = 275, Top = 105, Width = 85, DialogResult = DialogResult.OK};
+            var cancel = new Button {Text = "Cancel", Left = 370, Top = 105, Width = 80, DialogResult = DialogResult.Cancel};
+            form.Controls.AddRange(new Control[] {
+                new Label {Text = "Repository:", Left = 16, Top = 21, Width = 94}, repoBox,
+                new Label {Text = "Token (opt.):", Left = 16, Top = 57, Width = 94}, tokenBox,
+                ok, cancel
+            });
+            form.AcceptButton = ok; form.CancelButton = cancel;
+            if (form.ShowDialog(this) != DialogResult.OK) return;
+
+            var payload = new Dictionary<string, object> {{"folder", Program.Text(bindings[repoBox.SelectedIndex], "folder")}};
+            if (!String.IsNullOrWhiteSpace(tokenBox.Text)) payload["token"] = tokenBox.Text.Trim();
+            var syncResult = (Dictionary<string, object>)await runtime.Call("folders:syncGitFolder", payload);
+            bool changed = syncResult != null && syncResult.ContainsKey("changed") && Convert.ToBoolean(syncResult["changed"]);
+            string commit = Program.Text(syncResult, "commitSha");
+            if (commit.Length > 8) commit = commit.Substring(0, 8);
+            tray.ShowBalloonTip(5000, changed ? "GitHub Folder Updated" : "Already Up to Date", "Commit " + commit + ".", ToolTipIcon.Info);
+            await RefreshShares();
+        }
     }
 
     async Task<Dictionary<string, object>> RunReleaseVerifier(string args) {
