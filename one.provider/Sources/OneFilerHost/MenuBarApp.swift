@@ -944,7 +944,7 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
             .components(separatedBy: CharacterSet(charactersIn: ",;\n\t "))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        return try await callFolderJson(domain: domain, method: "createGroup", params: [
+        return try await callFolderJson(domain: domain, method: "createGroup", parameters: [
             "name": name,
             "members": members,
         ])
@@ -963,7 +963,7 @@ class MenuBarApp: NSObject, NSApplicationDelegate {
                 NSApp.activate(ignoringOtherApps: true)
                 done.runModal()
             } catch {
-                self.presentError("Create Group Failed", error.localizedDescription)
+                self.presentErrorAlert(error)
             }
         }
     }
