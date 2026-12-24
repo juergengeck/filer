@@ -3,7 +3,7 @@
     "name": "ONE Filer",
     "slug": "one-filer",
     "scheme": "onefiler",
-    "version": "1.0.1",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -11,7 +11,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "one.filer",
       "appleTeamId": "26W8AC52QS",
-      "buildNumber": "2026121907",
+      "buildNumber": "2026122401",
       "infoPlist": {
         "NSBonjourServices": [
           "_one-refinio._udp"
